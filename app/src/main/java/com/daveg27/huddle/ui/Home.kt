@@ -139,6 +139,7 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
     var historyDay by remember { mutableStateOf<Long?>(null) }
     var history by remember { mutableStateOf<List<Triple<Long, Double, Double>>>(emptyList()) }
     var showSos by remember { mutableStateOf(false) }
+    var bigMap by remember { mutableStateOf(false) }
     var showInvite by remember { mutableStateOf(false) }
     var showAlerts by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
@@ -196,8 +197,11 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                 focus = sel?.let { m -> if (m.lat != null && m.lon != null && historyDay == null) GeoPoint(m.lat, m.lon) else null },
                 focusKey = if (sel != null && historyDay == null) "${sel.uid}-$focusKey" else null,
                 onPin = { selected = it; focusKey++ })
+            SmallFloatingActionButton({ bigMap = !bigMap }, Modifier.align(Alignment.TopEnd).padding(10.dp), containerColor = Card) {
+                Icon(if (bigMap) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull, if (bigMap) "Smaller map" else "Full screen map", tint = Color.White)
+            }
             SmallFloatingActionButton({ selected = null; historyDay = null; fitKey++ }, Modifier.align(Alignment.BottomEnd).padding(10.dp), containerColor = Card) {
-                Icon(Icons.Default.ZoomOutMap, "Show everyone", tint = Color.White)
+                Icon(Icons.Default.Groups, "Show everyone", tint = Color.White)
             }
             toast?.let { Text(it, color = Color.Black, modifier = Modifier.align(Alignment.TopCenter).padding(10.dp).clip(RoundedCornerShape(12.dp)).background(Good).padding(horizontal = 14.dp, vertical = 8.dp)) }
         }
@@ -208,7 +212,7 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
             HistoryBar(sel.name, historyDay!!, history, onDay = { historyDay = it }, onClose = { historyDay = null; fitKey++ })
         }
 
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (bigMap) Spacer(Modifier.height(12.dp)) else LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (sorted.size <= 1) item {
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(16.dp)) {
                     Text("Just you so far", color = Color.White, fontWeight = FontWeight.SemiBold)
