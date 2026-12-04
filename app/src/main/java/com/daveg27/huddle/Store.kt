@@ -37,6 +37,19 @@ class Store(ctx: Context) {
     var lowBattSent: Boolean get() = bool("lowb", false); set(v) = put("lowb", v)
     var lastPrune: Long get() = p.getLong("prune", 0L); set(v) = p.edit().putLong("prune", v).apply()
 
+    var tripAlerts: Boolean get() = bool("a_trip", true); set(v) = put("a_trip", v)
+    var weeklySummary: Boolean get() = bool("a_week", true); set(v) = put("a_week", v)
+    var dyingSent: Boolean get() = bool("dying", false); set(v) = put("dying", v)
+    var lastWeekly: String get() = str("lastWeekly"); set(v) = put("lastWeekly", v)
+    var firedChecks: Set<String> get() = p.getStringSet("fired", emptySet()) ?: emptySet(); set(v) = p.edit().putStringSet("fired", v).apply()
+    /** Place names for the widget: uid -> "Home" / street. */
+    var widgetPlaces: String get() = str("wplaces", "{}"); set(v) = put("wplaces", v)
+
+    // Temporary share link
+    var shareToken: String get() = str("shareTok"); set(v) = put("shareTok", v)
+    var shareUntil: Long get() = p.getLong("shareUntil", 0L); set(v) = p.edit().putLong("shareUntil", v).apply()
+    val shareActive: Boolean get() = shareToken.isNotBlank() && shareUntil > System.currentTimeMillis()
+
     val inFamily: Boolean get() = familyId.isNotBlank()
 
     fun leaveFamily() {

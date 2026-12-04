@@ -8,6 +8,10 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -140,6 +144,9 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
     var history by remember { mutableStateOf<List<Triple<Long, Double, Double>>>(emptyList()) }
     var showSos by remember { mutableStateOf(false) }
     var bigMap by remember { mutableStateOf(false) }
+    var showMsg by remember { mutableStateOf(false) }
+    var showShare by remember { mutableStateOf(false) }
+    var shareTick by remember { mutableStateOf(0) }
     var showInvite by remember { mutableStateOf(false) }
     var showAlerts by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
@@ -180,11 +187,18 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                 if (on) LocationService.startIfNeeded(ctx) else { Cloud.upload(ctx, null, paused = true); LocationService.stop(ctx) }
             })
             IconButton({ showAlerts = true }) { Icon(Icons.Default.Notifications, "Recent alerts", tint = Color.White) }
-            IconButton({
-                scope.launch { sendWithLocation(ctx, "checkin") { "${store.name} checked in at $it" }; toast = "Check-in sent to the family" }
-            }) { Icon(Icons.Default.CheckCircle, "Check in", tint = Good) }
             Button({ showSos = true }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White),
                 contentPadding = PaddingValues(horizontal = 12.dp)) { Text("SOS", fontWeight = FontWeight.Bold) }
+        }
+
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AssistChip({ showMsg = true }, label = { Text("Message") }, leadingIcon = { Icon(Icons.Default.Chat, null, Modifier.size(18.dp)) })
+            AssistChip({ scope.launch { sendWithLocation(ctx, "checkin") { "${store.name} checked in at $it" }; toast = "Check-in sent to the family" } },
+                label = { Text("Check in") }, leadingIcon = { Icon(Icons.Default.CheckCircle, null, Modifier.size(18.dp), tint = Good) })
+            val shareOn = store.shareActive.also { shareTick.hashCode() }
+            AssistChip({ showShare = true }, label = { Text(if (shareOn) "Sharing link · until " + SimpleDateFormat("HH:mm", Locale.UK).format(Date(store.shareUntil)) else "Share link") },
+                leadingIcon = { Icon(Icons.Default.Link, null, Modifier.size(18.dp), tint = if (shareOn) Accent else Color.White) })
         }
 
         Box(Modifier.fillMaxWidth().weight(1.1f).padding(horizontal = 12.dp).clip(RoundedCornerShape(18.dp))) {
@@ -233,6 +247,11 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
 
     if (showInvite) InviteDialog(store.familyName, store.code) { showInvite = false }
     if (showAlerts) AlertsDialog { showAlerts = false }
+    if (showMsg) MessageDialog(onSend = { text ->
+        showMsg = false
+        scope.launch { sendWithLocation(ctx, "msg") { _ -> "${store.name}: $text" }; toast = "Message sent" }
+    }, onClose = { showMsg = false })
+    if (showShare) ShareDialog { showShare = false; shareTick++ }
     if (showSos) SosDialog(onSend = {
         showSos = false
         scope.launch { sendWithLocation(ctx, "sos") { "${store.name} needs help near $it" }; toast = "SOS sent to the family" }
@@ -259,6 +278,8 @@ fun MemberRow(m: Member, isMe: Boolean, place: String?, tick: Int, expanded: Boo
                     else -> place ?: "Locating…"
                 }
                 Text(where, color = if (m.paused) Warn else Color(0xFFD6DCE4), fontSize = 14.sp, maxLines = 1)
+                if (m.onTrip && !m.paused) Text("→ ${m.tripTo} · arriving ${SimpleDateFormat("HH:mm", Locale.UK).format(Date(m.tripEta))}",
+                    color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(ago(m.updatedMs).also { tick.hashCode() }, color = if (m.stale) Warn else Dim, fontSize = 13.sp)
                     val mph = m.speedMps?.let { (it * 2.237f).toInt() } ?: 0
@@ -347,4 +368,56 @@ fun AlertsDialog(close: () -> Unit) {
             }
         },
         confirmButton = { TextButton(close) { Text("Close") } })
+}
+
+@Composable
+fun MessageDialog(onSend: (String) -> Unit, onClose: () -> Unit) {
+    var custom by remember { mutableStateOf("") }
+    val presets = listOf("On my way", "Running late", "Pick me up please", "I'm home", "Leaving now", "Call me when you can")
+    AlertDialog(onDismissRequest = onClose, title = { Text("Message the family") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (p in presets) OutlinedButton({ onSend(p) }, Modifier.fillMaxWidth()) { Text(p) }
+                OutlinedTextField(custom, { custom = it.take(120) }, Modifier.fillMaxWidth(), label = { Text("Or type a message") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
+                Text("Your location is sent with it.", color = Dim, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { TextButton({ onSend(custom.trim()) }, enabled = custom.isNotBlank()) { Text("Send") } },
+        dismissButton = { TextButton(onClose) { Text("Cancel") } })
+}
+
+@SuppressLint("MissingPermission")
+@Composable
+fun ShareDialog(close: () -> Unit) {
+    val ctx = LocalContext.current
+    val store = remember { Store(ctx) }
+    val scope = rememberCoroutineScope()
+    val active = store.shareActive
+    fun send(link: String) {
+        ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, "See where I am live (link stops working when I end it): $link"), "Share live location"))
+    }
+    AlertDialog(onDismissRequest = close, title = { Text(if (active) "Sharing a live link" else "Share a live link") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (active) {
+                    Text("Anyone with the link can see where you are until ${SimpleDateFormat("HH:mm", Locale.UK).format(Date(store.shareUntil))}.")
+                    OutlinedButton({ Cloud.shareLink(ctx)?.let { send(it) } }, Modifier.fillMaxWidth()) { Text("Send the link again") }
+                } else {
+                    Text("For someone outside the family, like a friend you're meeting or a taxi. They open a web page, no app needed. It stops by itself.", color = Dim, fontSize = 14.sp)
+                    for ((label, h) in listOf("1 hour" to 1, "3 hours" to 3, "8 hours" to 8)) OutlinedButton({
+                        scope.launch {
+                            val l = try { LocationServices.getFusedLocationProviderClient(ctx).lastLocation.await() } catch (_: Exception) { null }
+                            val link = Cloud.startShare(ctx, h, l)
+                            LocationService.startIfNeeded(ctx)
+                            if (link.isNotBlank()) send(link)
+                            close()
+                        }
+                    }, Modifier.fillMaxWidth()) { Text("Share for $label") }
+                }
+            }
+        },
+        confirmButton = { if (active) TextButton({ Cloud.stopShare(ctx); close() }) { Text("Stop sharing", color = Accent) } },
+        dismissButton = { TextButton(close) { Text("Close") } })
 }

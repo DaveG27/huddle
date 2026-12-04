@@ -17,6 +17,13 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/families/$(request.resource.data.family)).data.owner == request.auth.uid;
     }
 
+    // Temporary live links for people outside the family: readable by anyone with the link until it ends
+    match /shares/{sid} {
+      allow get: if resource.data.until > request.time.toMillis();
+      allow create, update: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
     match /families/{fid} {
       allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
       allow get: if isMember(fid) || (signedIn() && resource.data.owner == request.auth.uid);
@@ -34,6 +41,9 @@ service cloud.firestore {
         allow create, delete: if isOwner(fid);
       }
       match /places/{pid} {
+        allow read, write: if isMember(fid);
+      }
+      match /checks/{cid} {
         allow read, write: if isMember(fid);
       }
       match /events/{eid} {

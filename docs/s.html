@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live location · Huddle</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  html,body{margin:0;height:100%;background:#0E1116;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  #map{position:absolute;inset:0}
+  #card{position:absolute;left:12px;right:12px;bottom:16px;z-index:1000;background:#1A1F27;border-radius:16px;padding:14px 16px;box-shadow:0 6px 24px rgba(0,0,0,.4)}
+  #name{font-size:20px;font-weight:700}
+  #info{color:#9AA4B2;font-size:14px;margin-top:4px}
+  a.btn{display:inline-block;margin-top:10px;background:#FF7A59;color:#000;font-weight:600;text-decoration:none;padding:10px 14px;border-radius:12px}
+  .pin{width:34px;height:34px;border-radius:50%;background:#FF7A59;border:3px solid #fff;color:#000;font-weight:700;display:flex;align-items:center;justify-content:center;font-size:16px}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="card"><div id="name">Loading…</div><div id="info"></div><div id="go"></div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const KEY = "AIzaSyBLg64ThTIq3E9CkpMlzmJbiO-Ee_0yAyQ";
+const token = location.hash.slice(1).replace(/[^A-Za-z0-9]/g, "");
+const URL_ = "https://firestore.googleapis.com/v1/projects/huddle-4773c/databases/(default)/documents/shares/" + token + "?key=" + KEY;
+const map = L.map("map", {zoomControl: false}).setView([54, -2.5], 6);
+L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {attribution: "© OpenStreetMap contributors © CARTO", maxZoom: 19}).addTo(map);
+let marker = null, first = true;
+const $ = id => document.getElementById(id);
+function num(f) { return f ? Number(f.doubleValue ?? f.integerValue) : null; }
+function ago(ms) { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : Math.round(m / 60) + " h ago"; }
+function hhmm(ms) { return new Date(ms).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"}); }
+function ended() { $("name").textContent = "This link has ended"; $("info").textContent = "The person stopped sharing, or the time ran out."; $("go").innerHTML = ""; if (marker) { map.removeLayer(marker); marker = null; } }
+async function load() {
+  if (!token) return ended();
+  try {
+    const r = await fetch(URL_, {cache: "no-store"});
+    if (!r.ok) return ended();
+    const f = (await r.json()).fields || {};
+    const name = f.name ? f.name.stringValue : "Someone";
+    const lat = num(f.lat), lon = num(f.lon), upd = num(f.updated), until = num(f.until);
+    if (until && until < Date.now()) return ended();
+    $("name").textContent = name;
+    if (lat == null) { $("info").textContent = "Waiting for their location…"; return; }
+    $("info").textContent = "Updated " + ago(upd) + " · link ends at " + hhmm(until);
+    $("go").innerHTML = '<a class="btn" href="https://www.google.com/maps/dir/?api=1&destination=' + lat + ',' + lon + '">Directions</a>';
+    const icon = L.divIcon({className: "", html: '<div class="pin">' + name.charAt(0).toUpperCase() + '</div>', iconSize: [40, 40], iconAnchor: [20, 20]});
+    if (!marker) marker = L.marker([lat, lon], {icon}).addTo(map); else marker.setLatLng([lat, lon]);
+    if (first) { map.setView([lat, lon], 15); first = false; }
+  } catch (e) { $("info").textContent = "Can't connect, retrying…"; }
+}
+load(); setInterval(load, 15000);
+</script>
+</body>
+</html>

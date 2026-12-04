@@ -5,6 +5,8 @@ package com.daveg27.huddle.ui
 import android.annotation.SuppressLint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,7 +27,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.daveg27.huddle.Check
 import com.daveg27.huddle.Cloud
+import com.daveg27.huddle.Member
 import com.daveg27.huddle.Place
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.tasks.await
@@ -43,6 +47,12 @@ fun PlacesTab(st: HomeState) {
     val ctx = LocalContext.current
     var editing by remember { mutableStateOf<Place?>(null) }
     var deleting by remember { mutableStateOf<Place?>(null) }
+    var checks by remember { mutableStateOf<List<Check>>(emptyList()) }
+    var expectAt by remember { mutableStateOf<Place?>(null) }
+    DisposableEffect(Unit) {
+        val reg = Cloud.listenChecks(ctx) { checks = it }
+        onDispose { reg?.remove() }
+    }
 
     val e = editing
     if (e != null) { PlaceEditor(e) { editing = null }; return }
@@ -69,7 +79,8 @@ fun PlacesTab(st: HomeState) {
                         val r = FloatArray(1); android.location.Location.distanceBetween(lat, lon, p.lat, p.lon, r); r[0] <= p.radiusM
                     }
                 }
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).clickable { editing = p }.padding(14.dp),
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card)) {
+                Row(Modifier.fillMaxWidth().clickable { editing = p }.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(42.dp).clip(CircleShape).background(Accent.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
                         Icon(placeIcon(p.name), null, tint = Accent)
@@ -83,9 +94,20 @@ fun PlacesTab(st: HomeState) {
                     Switch(p.alerts, { Cloud.savePlace(ctx, p.copy(alerts = it)) })
                     IconButton({ deleting = p }) { Icon(Icons.Default.Delete, "Delete", tint = Dim) }
                 }
+                for (c in checks.filter { it.placeId == p.id }) {
+                    Row(Modifier.fillMaxWidth().padding(start = 68.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Alarm, null, tint = Warn, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("${c.name} by ${c.timeText} · " + dayText(c.days), color = Color(0xFFD6DCE4), fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        IconButton({ Cloud.deleteCheck(ctx, c.id) }, Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Remove", tint = Dim, modifier = Modifier.size(16.dp)) }
+                    }
+                }
+                TextButton({ expectAt = p }, Modifier.padding(start = 60.dp)) { Text("+ Tell me if someone isn't here by a time", fontSize = 13.sp) }
+                }
             }
         }
     }
+    expectAt?.let { p -> ExpectDialog(p, st.members) { expectAt = null } }
     deleting?.let { p ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete ${p.name}?") },
             confirmButton = { TextButton({ Cloud.deletePlace(ctx, p.id); deleting = null }) { Text("Delete") } },
@@ -168,4 +190,53 @@ fun PlaceEditor(start: Place, close: () -> Unit) {
             Cloud.savePlace(ctx, Place(start.id, name.trim(), c.latitude, c.longitude, radius.toInt(), alerts)); close()
         }, Modifier.fillMaxWidth().height(52.dp), enabled = name.isNotBlank() && center != null) { Text("Save place", fontSize = 17.sp) }
     }
+}
+
+fun dayText(days: List<Int>): String = when (days.sorted()) {
+    listOf(1, 2, 3, 4, 5, 6, 7) -> "every day"
+    listOf(2, 3, 4, 5, 6) -> "Mon–Fri"
+    listOf(1, 7) -> "weekends"
+    else -> days.sorted().joinToString(" ") { Check.DAY_NAMES[it - 1] }
+}
+
+@Composable
+fun ExpectDialog(place: Place, members: List<Member>, close: () -> Unit) {
+    val ctx = LocalContext.current
+    var who by remember { mutableStateOf(members.firstOrNull { it.uid != Cloud.myUid }?.uid ?: members.firstOrNull()?.uid) }
+    var hour by remember { mutableStateOf(9) }
+    var minute by remember { mutableStateOf(0) }
+    var days by remember { mutableStateOf(setOf(2, 3, 4, 5, 6)) }
+    AlertDialog(onDismissRequest = close, title = { Text("Expect someone at ${place.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Who", color = Dim, fontSize = 13.sp)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (m in members) FilterChip(who == m.uid, { who = m.uid }, label = { Text(m.name) })
+                }
+                Text("Tell me if they're not there by", color = Dim, fontSize = 13.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ hour = (hour + 23) % 24 }) { Icon(Icons.Default.Remove, "Earlier hour") }
+                    Text("%02d".format(hour), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    IconButton({ hour = (hour + 1) % 24 }) { Icon(Icons.Default.Add, "Later hour") }
+                    Text(":", fontSize = 28.sp)
+                    IconButton({ minute = (minute + 45) % 60 }) { Icon(Icons.Default.Remove, "Earlier") }
+                    Text("%02d".format(minute), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    IconButton({ minute = (minute + 15) % 60 }) { Icon(Icons.Default.Add, "Later") }
+                }
+                Text("On", color = Dim, fontSize = 13.sp)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (d in listOf(2, 3, 4, 5, 6, 7, 1)) FilterChip(d in days, { days = if (d in days) days - d else days + d },
+                        label = { Text(Check.DAY_NAMES[d - 1]) })
+                }
+                Text("Your phone checks at that time and only you get the alert.", color = Dim, fontSize = 12.sp)
+            }
+        },
+        confirmButton = {
+            TextButton({
+                val m = members.firstOrNull { it.uid == who } ?: return@TextButton
+                Cloud.saveCheck(ctx, Check("", m.uid, m.name, place.id, place.name, hour * 60 + minute, days.sorted(), ""))
+                close()
+            }, enabled = who != null && days.isNotEmpty()) { Text("Save") }
+        },
+        dismissButton = { TextButton(close) { Text("Cancel") } })
 }

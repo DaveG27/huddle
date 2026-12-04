@@ -33,11 +33,18 @@ data class Member(
     val paused: Boolean,
     val colour: Long = 0L,
     val emoji: String = "",
-    val driving: Boolean = false
+    val driving: Boolean = false,
+    val tripTo: String = "",
+    val tripEta: Long = 0L,
+    val tripUpdated: Long = 0L
 ) {
+    /** On a Zipvia trip right now (updated in the last 10 minutes). */
+    val onTrip: Boolean get() = tripTo.isNotBlank() && tripEta > 0 && System.currentTimeMillis() - tripUpdated < 10 * 60_000L
+
     fun toJson(): JSONObject = JSONObject().put("uid", uid).put("name", name).put("lat", lat ?: JSONObject.NULL).put("lon", lon ?: JSONObject.NULL)
         .put("acc", accuracyM ?: JSONObject.NULL).put("speed", speedMps ?: JSONObject.NULL).put("battery", battery ?: JSONObject.NULL)
         .put("charging", charging).put("updated", updatedMs).put("paused", paused).put("colour", colour).put("emoji", emoji).put("driving", driving)
+        .put("tripTo", tripTo).put("tripEta", tripEta).put("tripUpd", tripUpdated)
 
     companion object {
         fun fromJson(o: JSONObject) = Member(
@@ -45,7 +52,8 @@ data class Member(
             if (o.isNull("lat")) null else o.optDouble("lat"), if (o.isNull("lon")) null else o.optDouble("lon"),
             if (o.isNull("acc")) null else o.optDouble("acc").toFloat(), if (o.isNull("speed")) null else o.optDouble("speed").toFloat(),
             if (o.isNull("battery")) null else o.optInt("battery"), o.optBoolean("charging"), o.optLong("updated"), o.optBoolean("paused"),
-            o.optLong("colour"), o.optString("emoji"), o.optBoolean("driving")
+            o.optLong("colour"), o.optString("emoji"), o.optBoolean("driving"),
+            o.optString("tripTo"), o.optLong("tripEta"), o.optLong("tripUpd")
         )
 
         fun fromDoc(d: DocumentSnapshot): Member {
@@ -53,7 +61,10 @@ data class Member(
             return Member(d.id, d.getString("name") ?: "?", d.getDouble("lat"), d.getDouble("lon"),
                 d.getDouble("acc")?.toFloat(), d.getDouble("speed")?.toFloat(), d.getLong("battery")?.toInt(),
                 d.getBoolean("charging") ?: false, ts, d.getBoolean("paused") ?: false,
-                d.getLong("colour") ?: 0L, d.getString("emoji") ?: "", d.getBoolean("driving") ?: false)
+                d.getLong("colour") ?: 0L, d.getString("emoji") ?: "", d.getBoolean("driving") ?: false,
+                (d.get("trip") as? Map<*, *>)?.get("to") as? String ?: "",
+                ((d.get("trip") as? Map<*, *>)?.get("eta") as? Number)?.toLong() ?: 0L,
+                ((d.get("trip") as? Map<*, *>)?.get("updated") as? Number)?.toLong() ?: 0L)
         }
 
         fun listFromJson(s: String): List<Member> = try {
@@ -75,6 +86,19 @@ data class Place(val id: String, val name: String, val lat: Double, val lon: Dou
                 Place(o.optString("id"), o.optString("name"), o.optDouble("lat"), o.optDouble("lon"), o.optInt("r", 150), o.optBoolean("alerts", true)) } }
         } catch (_: Exception) { emptyList() }
         fun listToJson(l: List<Place>): String = JSONArray().apply { l.forEach { put(it.toJson()) } }.toString()
+    }
+}
+
+/** "Expect [person] at [place] by [time]" - checked by the phone of whoever set it. */
+data class Check(val id: String, val uid: String, val name: String, val placeId: String, val placeName: String,
+                 val minutes: Int, val days: List<Int>, val by: String) {
+    val timeText: String get() = "%02d:%02d".format(minutes / 60, minutes % 60)
+    companion object {
+        /** Calendar day numbers: 1 = Sunday ... 7 = Saturday. */
+        val DAY_NAMES = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+        fun fromDoc(d: DocumentSnapshot) = Check(d.id, d.getString("uid") ?: "", d.getString("name") ?: "", d.getString("placeId") ?: "",
+            d.getString("placeName") ?: "", (d.getLong("minutes") ?: 540L).toInt(),
+            (d.get("days") as? List<*>)?.mapNotNull { (it as? Number)?.toInt() } ?: listOf(2, 3, 4, 5, 6), d.getString("by") ?: "")
     }
 }
 
@@ -321,6 +345,61 @@ object Cloud {
                 (d.getLong("hard") ?: 0).toInt(), (d.getLong("rapid") ?: 0).toInt(), d.getLong("over70") ?: 0L,
                 d.getString("from") ?: "", d.getString("to") ?: "", path)
         }.sortedByDescending { it.startMs }
+    }
+
+    // ---------- Expected arrivals ----------
+
+    fun listenChecks(ctx: Context, onChange: (List<Check>) -> Unit): ListenerRegistration? {
+        val s = Store(ctx); if (!s.inFamily) return null
+        return fam(ctx).collection("checks").addSnapshotListener { snap, _ ->
+            onChange(snap?.documents?.map { Check.fromDoc(it) }?.sortedBy { it.minutes } ?: return@addSnapshotListener)
+        }
+    }
+
+    fun saveCheck(ctx: Context, c: Check) {
+        val col = fam(ctx).collection("checks")
+        (if (c.id.isBlank()) col.document() else col.document(c.id)).set(mapOf("uid" to c.uid, "name" to c.name, "placeId" to c.placeId,
+            "placeName" to c.placeName, "minutes" to c.minutes, "days" to c.days, "by" to (myUid ?: "")))
+    }
+
+    fun deleteCheck(ctx: Context, id: String) { fam(ctx).collection("checks").document(id).delete() }
+
+    // ---------- Trip from Zipvia ----------
+
+    fun setTrip(ctx: Context, to: String?, eta: Long, remainingM: Double) {
+        val s = Store(ctx); val uid = myUid ?: return; if (!s.inFamily) return
+        val v: Any = if (to == null) FieldValue.delete() else mapOf("to" to to, "eta" to eta, "remM" to remainingM, "updated" to System.currentTimeMillis())
+        fam(ctx).collection("members").document(uid).set(mapOf("trip" to v), SetOptions.merge())
+    }
+
+    // ---------- Temporary share link (for people outside the family) ----------
+
+    const val SHARE_PAGE = "https://daveg27.github.io/huddle/s.html"
+
+    fun startShare(ctx: Context, hours: Int, l: Location?): String {
+        val s = Store(ctx); val uid = myUid ?: return ""
+        val token = (1..24).map { "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789".random() }.joinToString("")
+        s.shareToken = token; s.shareUntil = System.currentTimeMillis() + hours * 3_600_000L
+        val data = hashMapOf<String, Any?>("uid" to uid, "name" to s.name, "until" to s.shareUntil, "updated" to System.currentTimeMillis())
+        if (l != null) { data["lat"] = l.latitude; data["lon"] = l.longitude; data["acc"] = l.accuracy.toDouble() }
+        db.collection("shares").document(token).set(data)
+        return "$SHARE_PAGE#$token"
+    }
+
+    fun shareLink(ctx: Context): String? = Store(ctx).let { if (it.shareActive) "$SHARE_PAGE#${it.shareToken}" else null }
+
+    fun updateShare(ctx: Context, l: Location) {
+        val s = Store(ctx)
+        if (s.shareToken.isBlank()) return
+        if (!s.shareActive) { stopShare(ctx); return }
+        db.collection("shares").document(s.shareToken).set(mapOf("lat" to l.latitude, "lon" to l.longitude, "acc" to l.accuracy.toDouble(),
+            "updated" to System.currentTimeMillis(), "name" to s.name), SetOptions.merge())
+    }
+
+    fun stopShare(ctx: Context) {
+        val s = Store(ctx)
+        if (s.shareToken.isNotBlank()) db.collection("shares").document(s.shareToken).delete()
+        s.shareToken = ""; s.shareUntil = 0L
     }
 
     // ---------- Location history (30 days) ----------

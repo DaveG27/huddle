@@ -83,6 +83,9 @@ class LocationService : Service(), SensorEventListener {
     private val startedAt = System.currentTimeMillis()
     private var places: List<Place> = emptyList()
     private val regs = mutableListOf<ListenerRegistration>()
+    private var members: List<Member> = emptyList()
+    private var checks: List<Check> = emptyList()
+    private var lastWidgetGeo = 0L
     private val seenEvents = HashSet<String>()
 
     private val callback = object : LocationCallback() {
@@ -131,6 +134,8 @@ class LocationService : Service(), SensorEventListener {
 
     private fun listenFamily() {
         Cloud.listenPlaces(this) { places = it }?.let { regs += it }
+        Cloud.listenChecks(this) { checks = it }?.let { regs += it }
+        Cloud.listen(this, { members = it; onMembers() }, { })?.let { regs += it }
         Cloud.listenEvents(this, startedAt - 2 * 60_000L) { onFamilyEvent(it) }?.let { regs += it }
         Cloud.listenRemoved(this) {
             store.leaveFamily(); store.sharing = false; stopSelf()
@@ -188,6 +193,7 @@ class LocationService : Service(), SensorEventListener {
     private fun send(l: Location) {
         lastSent = l; lastSentAt = System.currentTimeMillis()
         Cloud.upload(this, l, driving = tripOn)
+        if (store.shareToken.isNotBlank()) Cloud.updateShare(this, l)
         checkBattery(l)
         val h = lastHist
         if (h == null || h.distanceTo(l) >= 100f || System.currentTimeMillis() - lastHistAt > 15 * 60_000L) {
@@ -224,6 +230,15 @@ class LocationService : Service(), SensorEventListener {
             store.lowBattSent = true
             Cloud.sendEvent(this, "lowbatt", "${store.name}'s phone battery is at $pct%", l)
         } else if (store.lowBattSent && (pct >= 25 || charging)) store.lowBattSent = false
+        // About to die: send where they are now, so the family knows the last place
+        if (!store.dyingSent && pct <= 5 && !charging) {
+            store.dyingSent = true
+            val ctx = applicationContext
+            Thread {
+                val where = l?.let { " Last at " + Geo.describe(ctx, it.latitude, it.longitude) + "." } ?: ""
+                Cloud.sendEvent(ctx, "dying", "${store.name}'s phone is about to die ($pct%).$where", l)
+            }.start()
+        } else if (store.dyingSent && (pct >= 20 || charging)) store.dyingSent = false
     }
 
     // ---------- Drives ----------
@@ -282,6 +297,8 @@ class LocationService : Service(), SensorEventListener {
     private val tripCheck = object : Runnable {
         override fun run() {
             if (tripOn && System.currentTimeMillis() - lastMoving > 3 * 60_000L) endTrip()
+            try { runChecks() } catch (_: Exception) { }
+            if (store.shareToken.isNotBlank() && !store.shareActive) Cloud.stopShare(this@LocationService)
             main.postDelayed(this, 30_000L)
         }
     }
@@ -388,6 +405,68 @@ class LocationService : Service(), SensorEventListener {
         }.start()
     }
 
+    // ---------- Expected arrivals ("Sarah at School by 9:00") ----------
+
+    private fun runChecks() {
+        val me = Cloud.myUid ?: return
+        val cal = java.util.Calendar.getInstance()
+        val nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        val day = cal.get(java.util.Calendar.DAY_OF_WEEK)
+        val today = Cloud.dayKey(System.currentTimeMillis())
+        val fired = store.firedChecks.filter { it.endsWith(today) }.toMutableSet()
+        var changed = false
+        for (c in checks) {
+            if (c.by != me || day !in c.days) continue
+            if (nowMin < c.minutes || nowMin > c.minutes + 15) continue
+            val key = "${c.id}_$today"
+            if (key in fired) continue
+            fired += key; changed = true
+            val m = members.firstOrNull { it.uid == c.uid } ?: continue
+            val p = places.firstOrNull { it.id == c.placeId } ?: continue
+            val lat = m.lat; val lon = m.lon
+            val r = FloatArray(1)
+            val there = lat != null && lon != null && !m.paused && System.currentTimeMillis() - m.updatedMs < 30 * 60_000L &&
+                run { Location.distanceBetween(lat, lon, p.lat, p.lon, r); r[0] <= p.radiusM + 30 }
+            if (there) continue
+            val ctx = applicationContext
+            Thread {
+                val last = when {
+                    m.paused -> "Their sharing is paused."
+                    lat == null || lon == null -> "Huddle has no location for them."
+                    else -> "Last seen at ${Geo.describe(ctx, lat, lon)}, ${com.daveg27.huddle.ui.ago(m.updatedMs)}."
+                }
+                localAlert("late-${c.id}", "${m.name} isn't at ${c.placeName} yet", "Expected by ${c.timeText}. $last", m.uid)
+            }.start()
+        }
+        if (changed) store.firedChecks = fired
+    }
+
+    private fun localAlert(tag: String, title: String, text: String, focusUid: String?) {
+        val open = PendingIntent.getActivity(this, tag.hashCode(),
+            Intent(this, MainActivity::class.java).putExtra("focus", focusUid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = NotificationCompat.Builder(this, ALERTS).setSmallIcon(R.drawable.ic_notify).setContentTitle(title).setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setAutoCancel(true).setContentIntent(open)
+            .setPriority(NotificationCompat.PRIORITY_HIGH).build()
+        try { getSystemService(NotificationManager::class.java).notify(tag.hashCode(), n) } catch (_: Exception) { }
+    }
+
+    // ---------- Home-screen widget ----------
+
+    private fun onMembers() {
+        HuddleWidget.update(this)
+        if (System.currentTimeMillis() - lastWidgetGeo < 3 * 60_000L) return
+        lastWidgetGeo = System.currentTimeMillis()
+        val ctx = applicationContext
+        val list = members
+        Thread {
+            val o = org.json.JSONObject()
+            for (m in list) { val lat = m.lat ?: continue; val lon = m.lon ?: continue; o.put(m.uid, Geo.describe(ctx, lat, lon)) }
+            store.widgetPlaces = o.toString()
+            HuddleWidget.update(ctx)
+        }.start()
+    }
+
     // ---------- Family alerts → notifications ----------
 
     private fun onFamilyEvent(e: FamilyEvent) {
@@ -399,6 +478,7 @@ class LocationService : Service(), SensorEventListener {
             "arrive", "leave" -> store.placeAlerts
             "lowbatt" -> store.batteryAlerts
             "drive" -> store.driveAlerts
+            "trip" -> store.tripAlerts
             else -> true
         }
         if (!wanted) return
@@ -409,6 +489,9 @@ class LocationService : Service(), SensorEventListener {
             "arrive", "leave" -> e.name
             "lowbatt" -> "Low battery"
             "drive" -> "Drive finished"
+            "trip" -> "${e.name}'s trip"
+            "dying" -> "Phone about to die"
+            "msg" -> e.name
             else -> e.name
         }
         val open = PendingIntent.getActivity(this, e.id.hashCode(),

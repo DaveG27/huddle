@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="12dp"
+    android:background="@drawable/widget_bg">
+    <TextView android:id="@+id/w_title" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="Huddle" android:textColor="#FF7A59" android:textSize="14sp" android:textStyle="bold" android:layout_marginBottom="4dp" />
+    <TextView android:id="@+id/w_empty" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="Open Huddle to load the family" android:textColor="#9AA4B2" android:textSize="13sp" />
+    <TextView android:id="@+id/w_row1" style="@style/WRow" />
+    <TextView android:id="@+id/w_row2" style="@style/WRow" />
+    <TextView android:id="@+id/w_row3" style="@style/WRow" />
+    <TextView android:id="@+id/w_row4" style="@style/WRow" />
+    <TextView android:id="@+id/w_row5" style="@style/WRow" />
+    <TextView android:id="@+id/w_row6" style="@style/WRow" />
+</LinearLayout>

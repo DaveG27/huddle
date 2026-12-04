@@ -29,6 +29,8 @@ class KeepAlive(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, p
     override suspend fun doWork(): Result {
         val s = Store(applicationContext)
         if (s.inFamily) runCatching { Cloud.signIn(); Cloud.prune(applicationContext) }
+        if (s.inFamily) runCatching { Weekly.maybeSend(applicationContext) }
+        HuddleWidget.update(applicationContext)
         if (!s.inFamily || !s.sharing || !LocationService.hasLocation(applicationContext)) return Result.success()
         if (LocationService.running) return Result.success()
         LocationService.startIfNeeded(applicationContext)

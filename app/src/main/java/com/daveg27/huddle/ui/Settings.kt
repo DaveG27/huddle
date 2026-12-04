@@ -67,6 +67,9 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
     var battAlerts by remember { mutableStateOf(store.batteryAlerts) }
     var driveAlerts by remember { mutableStateOf(store.driveAlerts) }
     var crash by remember { mutableStateOf(store.crashDetection) }
+    var tripAlerts by remember { mutableStateOf(store.tripAlerts) }
+    var weekly by remember { mutableStateOf(store.weeklySummary) }
+    var showWeek by remember { mutableStateOf(false) }
     var showInvite by remember { mutableStateOf(false) }
     var showUpdate by remember { mutableStateOf(false) }
     var showLeave by remember { mutableStateOf(false) }
@@ -133,6 +136,9 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
             ToggleRow("Arrivals & departures", "When someone gets to or leaves a saved place", placeAlerts) { placeAlerts = it; store.placeAlerts = it }
             ToggleRow("Low battery", "When someone's phone drops to 15%", battAlerts) { battAlerts = it; store.batteryAlerts = it }
             ToggleRow("Finished drives", "Each time someone finishes a drive", driveAlerts) { driveAlerts = it; store.driveAlerts = it }
+            ToggleRow("Zipvia trips", "When someone sets off with Zipvia, is 5 minutes away, and arrives", tripAlerts) { tripAlerts = it; store.tripAlerts = it }
+            ToggleRow("Weekly summary", "Sunday evening: miles, driving scores and time at places", weekly) { weekly = it; store.weeklySummary = it }
+            OutlinedButton({ showWeek = true }) { Text("See this week's summary") }
             Text("SOS, crash and check-in alerts always come through. Alerts arrive while your own sharing is on.", color = Dim, fontSize = 12.sp)
         }
 
@@ -153,6 +159,7 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
 
     if (showInvite) InviteDialog(store.familyName, store.code) { showInvite = false }
     if (showUpdate) UpdateDialog { showUpdate = false }
+    if (showWeek) WeekDialog { showWeek = false }
     if (showLeave) AlertDialog(onDismissRequest = { showLeave = false },
         title = { Text("Leave ${store.familyName}?") },
         text = { Text("You'll stop sharing and won't see the family. You can rejoin with the code ${store.code}.") },
@@ -171,4 +178,17 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
             }) { Text("Remove", color = Accent) } },
             dismissButton = { TextButton({ removing = null }) { Text("Cancel") } })
     }
+}
+
+@Composable
+fun WeekDialog(close: () -> Unit) {
+    val ctx = LocalContext.current
+    var text by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        text = try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.daveg27.huddle.Weekly.build(ctx) } }
+            catch (e: Exception) { "Couldn't build it: ${e.message}" }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("The last 7 days") },
+        text = { val t = text; if (t == null) CircularProgressIndicator() else Text(t.ifBlank { "Nothing recorded yet. Drives and time at places build up over the week." }) },
+        confirmButton = { TextButton(close) { Text("Close") } })
 }

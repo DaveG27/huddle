@@ -62,7 +62,29 @@ class FamilyShare : ContentProvider() {
         return out
     }
 
-    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = null
+    /**
+     * Zipvia tells Huddle about the current trip: method "trip" with extras
+     * to (String, null = trip over), eta (ms), remM (metres), event ("start" | "near" | "arrived" | "ended" | null).
+     */
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method != "trip") return null
+        if (!allowed()) throw SecurityException("Only Zipvia can share trips through Huddle")
+        val ctx = context ?: return null
+        val s = Store(ctx)
+        if (!s.inFamily || !s.sharing || extras == null) return Bundle().apply { putBoolean("ok", false) }
+        val to = extras.getString("to")
+        val eta = extras.getLong("eta")
+        val remM = extras.getDouble("remM")
+        Cloud.setTrip(ctx, to, eta, remM)
+        val at = java.text.SimpleDateFormat("HH:mm", java.util.Locale.UK).format(java.util.Date(eta))
+        val dest = to ?: extras.getString("dest") ?: "their destination"
+        when (extras.getString("event")) {
+            "start" -> Cloud.sendEvent(ctx, "trip", "${s.name} is driving to $dest, arriving about $at")
+            "near" -> Cloud.sendEvent(ctx, "trip", "${s.name} is about 5 minutes from $dest")
+            "arrived" -> Cloud.sendEvent(ctx, "trip", "${s.name} has arrived at $dest")
+        }
+        return Bundle().apply { putBoolean("ok", true) }
+    }
     override fun getType(uri: Uri): String? = null
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
