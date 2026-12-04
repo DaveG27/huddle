@@ -1,0 +1,171 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.daveg27.huddle.ui
+
+import android.annotation.SuppressLint
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.daveg27.huddle.Cloud
+import com.daveg27.huddle.Place
+import com.google.android.gms.location.LocationServices
+import kotlinx.coroutines.tasks.await
+import org.osmdroid.events.MapListener
+import org.osmdroid.events.ScrollEvent
+import org.osmdroid.events.ZoomEvent
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Polygon
+
+@Composable
+fun PlacesTab(st: HomeState) {
+    val ctx = LocalContext.current
+    var editing by remember { mutableStateOf<Place?>(null) }
+    var deleting by remember { mutableStateOf<Place?>(null) }
+
+    val e = editing
+    if (e != null) { PlaceEditor(e) { editing = null }; return }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Places", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("Get told when anyone arrives or leaves", color = Dim, fontSize = 13.sp)
+            }
+            Button({ editing = Place("", "", 0.0, 0.0, 150, true) }) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Add") }
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (st.places.isEmpty()) item {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(16.dp)) {
+                    Text("No places yet", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Add Home, Work, School… and Huddle tells the family when someone arrives or leaves.", color = Dim, fontSize = 14.sp)
+                }
+            }
+            items(st.places, key = { it.id }) { p ->
+                val here = st.members.filter { m ->
+                    val lat = m.lat; val lon = m.lon
+                    if (lat == null || lon == null || m.paused || m.stale) false else {
+                        val r = FloatArray(1); android.location.Location.distanceBetween(lat, lon, p.lat, p.lon, r); r[0] <= p.radiusM
+                    }
+                }
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).clickable { editing = p }.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(42.dp).clip(CircleShape).background(Accent.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
+                        Icon(placeIcon(p.name), null, tint = Accent)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                        Text(if (here.isEmpty()) "Nobody here" else "Here now: " + here.joinToString { it.name }, color = if (here.isEmpty()) Dim else Good, fontSize = 13.sp)
+                        Text("${p.radiusM} m area · " + if (p.alerts) "alerts on" else "alerts off", color = Dim, fontSize = 12.sp)
+                    }
+                    Switch(p.alerts, { Cloud.savePlace(ctx, p.copy(alerts = it)) })
+                    IconButton({ deleting = p }) { Icon(Icons.Default.Delete, "Delete", tint = Dim) }
+                }
+            }
+        }
+    }
+    deleting?.let { p ->
+        AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete ${p.name}?") },
+            confirmButton = { TextButton({ Cloud.deletePlace(ctx, p.id); deleting = null }) { Text("Delete") } },
+            dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } })
+    }
+}
+
+fun placeIcon(name: String) = when {
+    name.contains("home", true) -> Icons.Default.Home
+    name.contains("work", true) || name.contains("office", true) -> Icons.Default.Work
+    name.contains("school", true) || name.contains("college", true) || name.contains("uni", true) -> Icons.Default.School
+    name.contains("gym", true) -> Icons.Default.FitnessCenter
+    name.contains("shop", true) || name.contains("tesco", true) || name.contains("asda", true) -> Icons.Default.ShoppingCart
+    else -> Icons.Default.Place
+}
+
+@SuppressLint("MissingPermission")
+@Composable
+fun PlaceEditor(start: Place, close: () -> Unit) {
+    val ctx = LocalContext.current
+    var name by remember { mutableStateOf(start.name) }
+    var radius by remember { mutableStateOf(start.radiusM.toFloat()) }
+    var alerts by remember { mutableStateOf(start.alerts) }
+    var center by remember { mutableStateOf(if (start.id.isBlank()) null else GeoPoint(start.lat, start.lon)) }
+    var mapRef by remember { mutableStateOf<MapView?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (start.id.isBlank()) {
+            val l = try { LocationServices.getFusedLocationProviderClient(ctx).lastLocation.await() } catch (_: Exception) { null }
+            val gp = if (l != null) GeoPoint(l.latitude, l.longitude) else GeoPoint(54.0, -2.5)
+            mapRef?.controller?.setZoom(if (l != null) 17.0 else 6.0); mapRef?.controller?.setCenter(gp); center = gp
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(close) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
+            Text(if (start.id.isBlank()) "Add a place" else "Edit place", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+        Text("Move the map so the pin is on the place", color = Dim, fontSize = 13.sp)
+        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(18.dp))) {
+            AndroidView(factory = { c ->
+                MapView(c).apply {
+                    setTileSource(TileSourceFactory.MAPNIK)
+                    setMultiTouchControls(true)
+                    zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+                    if (start.id.isNotBlank()) { controller.setZoom(17.0); controller.setCenter(GeoPoint(start.lat, start.lon)) }
+                    else { controller.setZoom(6.0); controller.setCenter(GeoPoint(54.0, -2.5)) }
+                    addMapListener(object : MapListener {
+                        override fun onScroll(event: ScrollEvent?): Boolean { center = (mapCenter as? GeoPoint) ?: center; return false }
+                        override fun onZoom(event: ZoomEvent?): Boolean { center = (mapCenter as? GeoPoint) ?: center; return false }
+                    })
+                    mapRef = this
+                }
+            }, update = { map ->
+                map.overlays.removeAll { it is Polygon }
+                center?.let { c ->
+                    map.overlays.add(Polygon(map).apply {
+                        points = Polygon.pointsAsCircle(c, radius.toDouble())
+                        fillPaint.color = 0x33FF7A59; outlinePaint.color = 0xFFFF7A59.toInt(); outlinePaint.strokeWidth = 4f
+                    })
+                }
+                map.invalidate()
+            }, modifier = Modifier.fillMaxSize())
+            Icon(Icons.Default.Place, null, tint = Accent, modifier = Modifier.align(Alignment.Center).offset(y = (-18).dp).size(40.dp))
+        }
+        OutlinedTextField(name, { name = it.take(30) }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (q in listOf("Home", "Work", "School", "Gym", "Nan's")) AssistChip({ name = q }, label = { Text(q) })
+        }
+        Text("Area: ${radius.toInt()} m", color = Color.White)
+        Slider(radius, { radius = it }, valueRange = 75f..500f, steps = 16)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Arrive / leave alerts", color = Color.White, modifier = Modifier.weight(1f))
+            Switch(alerts, { alerts = it })
+        }
+        Button({
+            val c = (mapRef?.mapCenter as? GeoPoint) ?: center ?: return@Button
+            Cloud.savePlace(ctx, Place(start.id, name.trim(), c.latitude, c.longitude, radius.toInt(), alerts)); close()
+        }, Modifier.fillMaxWidth().height(52.dp), enabled = name.isNotBlank() && center != null) { Text("Save place", fontSize = 17.sp) }
+    }
+}

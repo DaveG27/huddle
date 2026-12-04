@@ -3,12 +3,17 @@ package com.daveg27.huddle
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
 import android.os.Handler
 import android.os.IBinder
@@ -16,25 +21,37 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.daveg27.huddle.ui.CrashActivity
 import com.daveg27.huddle.ui.MainActivity
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.google.firebase.firestore.ListenerRegistration
+import kotlin.math.sqrt
 
 /**
- * Shares this phone's location with the family. Always shows a notification while running
- * (Android requires it, and it means nobody is ever tracked without knowing).
- * Battery-friendly: frequent updates only while moving, a heartbeat every 10 minutes when still.
+ * Shares this phone's location with the family, and while it runs also:
+ * place arrive/leave alerts, low battery alerts, drive tracking and reports, crash detection,
+ * location history, and shows the family's alerts as notifications.
+ * Always shows a notification while running, so nobody is ever tracked without knowing.
  */
-class LocationService : Service() {
+class LocationService : Service(), SensorEventListener {
 
     companion object {
         const val CHANNEL = "sharing"
+        const val ALERTS = "alerts"
+        const val SOS = "sos2"
         private const val NOTE_ID = 7
+        const val CRASH_NOTE = 9
         private const val ACTION_PAUSE = "pause"
+        const val ACTION_CRASH_OK = "crash_ok"
+        const val ACTION_CRASH_HELP = "crash_help"
+        const val ACTION_TEST_CRASH = "crash_test"
         @Volatile var running = false
+        /** When the crash countdown ends (0 = none). Read by the crash screen. */
+        @Volatile var crashDeadline = 0L
 
         fun hasLocation(ctx: Context) =
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -48,13 +65,25 @@ class LocationService : Service() {
         }
 
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, LocationService::class.java)) }
+
+        fun send(ctx: Context, action: String) {
+            try { ctx.startService(Intent(ctx, LocationService::class.java).setAction(action)) } catch (_: Exception) { }
+        }
     }
 
+    private val store by lazy { Store(this) }
     private val fused by lazy { LocationServices.getFusedLocationProviderClient(this) }
     private val main = Handler(Looper.getMainLooper())
     private var lastSent: Location? = null
     private var lastSentAt = 0L
-    private var moving = false
+    private var lastHist: Location? = null
+    private var lastHistAt = 0L
+    private var lastFix: Location? = null
+    private var fast = false
+    private val startedAt = System.currentTimeMillis()
+    private var places: List<Place> = emptyList()
+    private val regs = mutableListOf<ListenerRegistration>()
+    private val seenEvents = HashSet<String>()
 
     private val callback = object : LocationCallback() {
         override fun onLocationResult(r: LocationResult) { r.lastLocation?.let { onLocation(it) } }
@@ -71,35 +100,50 @@ class LocationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val s = Store(this)
-        if (intent?.action == ACTION_PAUSE) {
-            s.sharing = false
-            Cloud.upload(this, null, paused = true)
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_PAUSE -> {
+                store.sharing = false
+                Cloud.upload(this, null, paused = true)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_CRASH_OK -> { cancelCrash(); if (!running) stopSelf(); return if (running) START_STICKY else START_NOT_STICKY }
+            ACTION_CRASH_HELP -> { sendCrash(); if (!running) stopSelf(); return if (running) START_STICKY else START_NOT_STICKY }
+            ACTION_TEST_CRASH -> { if (running) crashSuspected(test = true); return START_STICKY }
         }
-        if (!s.inFamily || !s.sharing || !hasLocation(this)) { stopSelf(); return START_NOT_STICKY }
+        if (!store.inFamily || !store.sharing || !hasLocation(this)) { stopSelf(); return START_NOT_STICKY }
         try {
-            ServiceCompat.startForeground(this, NOTE_ID, notification(s), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            ServiceCompat.startForeground(this, NOTE_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         } catch (e: Exception) {
             stopSelf(); return START_NOT_STICKY
         }
         if (!running) {
             running = true
+            places = Place.listFromJson(store.placesJson)
             request(fast = false)
             main.removeCallbacks(heartbeat)
             main.post(heartbeat)
+            main.post(tripCheck)
+            listenFamily()
         }
         return START_STICKY
     }
 
-    private fun notification(s: Store): Notification {
+    private fun listenFamily() {
+        Cloud.listenPlaces(this) { places = it }?.let { regs += it }
+        Cloud.listenEvents(this, startedAt - 2 * 60_000L) { onFamilyEvent(it) }?.let { regs += it }
+        Cloud.listenRemoved(this) {
+            store.leaveFamily(); store.sharing = false; stopSelf()
+        }?.let { regs += it }
+    }
+
+    private fun notification(): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val pause = PendingIntent.getService(this, 1, Intent(this, LocationService::class.java).setAction(ACTION_PAUSE), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle("Sharing your location")
-            .setContentText("with ${s.familyName.ifBlank { "your family" }}")
+            .setContentText("with ${store.familyName.ifBlank { "your family" }}")
             .setOngoing(true)
             .setContentIntent(open)
             .addAction(0, "Pause sharing", pause)
@@ -109,32 +153,291 @@ class LocationService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun request(fast: Boolean) {
+        this.fast = fast
         try { fused.removeLocationUpdates(callback) } catch (_: Exception) { }
         val req = if (fast)
-            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 20_000L).setMinUpdateIntervalMillis(10_000L).setMinUpdateDistanceMeters(50f).build()
+            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L).setMinUpdateIntervalMillis(3_000L).build()
         else
             LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 120_000L).setMinUpdateIntervalMillis(30_000L).setMinUpdateDistanceMeters(40f).build()
         try { fused.requestLocationUpdates(req, callback, Looper.getMainLooper()) } catch (_: Exception) { }
     }
 
+    private fun speedOf(prev: Location?, l: Location): Float {
+        if (l.hasSpeed()) return l.speed
+        if (prev == null) return 0f
+        val dt = (l.time - prev.time) / 1000f
+        return if (dt in 1f..300f) prev.distanceTo(l) / dt else 0f
+    }
+
     private fun onLocation(l: Location) {
-        // Faster updates while travelling (over ~11 mph), slower when walking or still
-        val nowMoving = l.hasSpeed() && l.speed > 5f
-        if (nowMoving != moving) { moving = nowMoving; request(fast = moving) }
-        val prev = lastSent
-        val far = prev == null || prev.distanceTo(l) >= 40f
-        val stale = System.currentTimeMillis() - lastSentAt > 4 * 60_000L
-        if (far || stale) send(l)
+        val prev = lastFix
+        val spd = speedOf(prev, l)
+        lastFix = l
+        trackTrip(prev, l, spd)
+        // Fast, accurate updates while travelling; slow and battery-friendly otherwise
+        val wantFast = tripOn || spd > 5f
+        if (wantFast != fast) request(wantFast)
+        checkPlaces(l)
+
+        val p = lastSent
+        val since = System.currentTimeMillis() - lastSentAt
+        val far = p == null || p.distanceTo(l) >= 40f
+        if ((far && since >= 15_000L) || since > 4 * 60_000L) send(l)
     }
 
     private fun send(l: Location) {
         lastSent = l; lastSentAt = System.currentTimeMillis()
-        Cloud.upload(this, l)
+        Cloud.upload(this, l, driving = tripOn)
+        checkBattery(l)
+        val h = lastHist
+        if (h == null || h.distanceTo(l) >= 100f || System.currentTimeMillis() - lastHistAt > 15 * 60_000L) {
+            if (!l.hasAccuracy() || l.accuracy < 150f) { lastHist = l; lastHistAt = System.currentTimeMillis(); Cloud.appendHistory(this, l) }
+        }
+    }
+
+    // ---------- Places ----------
+
+    private fun checkPlaces(l: Location) {
+        if (l.hasAccuracy() && l.accuracy > 120f) return
+        val inside = store.insidePlaces.toMutableSet()
+        val known = store.knownPlaces.toMutableSet()
+        val r = FloatArray(1)
+        for (p in places) {
+            Location.distanceBetween(l.latitude, l.longitude, p.lat, p.lon, r)
+            val d = r[0]
+            if (p.id !in known) { known += p.id; if (d <= p.radiusM) inside += p.id; continue } // new place: no alert for being there already
+            val was = p.id in inside
+            if (!was && d <= p.radiusM) { inside += p.id; if (p.alerts) Cloud.sendEvent(this, "arrive", "${store.name} arrived at ${p.name}", l, mapOf("place" to p.name)) }
+            else if (was && d > p.radiusM + 60) { inside -= p.id; if (p.alerts) Cloud.sendEvent(this, "leave", "${store.name} left ${p.name}", l, mapOf("place" to p.name)) }
+        }
+        val ids = places.map { it.id }.toSet()
+        inside.retainAll(ids)
+        store.insidePlaces = inside; store.knownPlaces = known
+    }
+
+    // ---------- Battery ----------
+
+    private fun checkBattery(l: Location?) {
+        val (pct, charging) = Cloud.battery(this)
+        if (pct == null) return
+        if (!store.lowBattSent && pct <= 15 && !charging) {
+            store.lowBattSent = true
+            Cloud.sendEvent(this, "lowbatt", "${store.name}'s phone battery is at $pct%", l)
+        } else if (store.lowBattSent && (pct >= 25 || charging)) store.lowBattSent = false
+    }
+
+    // ---------- Drives ----------
+
+    private var tripOn = false
+    private var fastFixes = 0
+    private var tripStart = 0L
+    private var tripStartLoc: Location? = null
+    private var tripDist = 0.0
+    private var tripMax = 0f
+    private var over70 = 0L
+    private var hardBrakes = 0
+    private var rapidAccel = 0
+    private var lastHarsh = 0L
+    private var lastMoving = 0L
+    private val path = ArrayList<DoubleArray>()
+
+    private fun trackTrip(prev: Location?, l: Location, spd: Float) {
+        val now = System.currentTimeMillis()
+        if (!tripOn) {
+            if (spd > 6.7f) { fastFixes++ } else fastFixes = 0   // over 15 mph twice = driving
+            if (fastFixes >= 2) startTrip(prev ?: l)
+            return
+        }
+        if (prev != null) {
+            val dt = (l.time - prev.time) / 1000.0
+            if (dt in 0.5..60.0) {
+                if (!l.hasAccuracy() || l.accuracy < 60f) tripDist += prev.distanceTo(l)
+                if (dt <= 8.0 && prev.hasSpeed() && l.hasSpeed() && now - lastHarsh > 8_000L) {
+                    val a = (l.speed - prev.speed) / dt
+                    if (a <= -3.4 && prev.speed > 8f) { hardBrakes++; lastHarsh = now }
+                    else if (a >= 3.4 && l.speed > 5f) { rapidAccel++; lastHarsh = now }
+                }
+                if (spd > 31.3f) over70 += (dt * 1000).toLong()   // 70 mph
+            }
+        }
+        if (spd > tripMax && (!l.hasAccuracy() || l.accuracy < 40f)) tripMax = spd
+        val last = path.lastOrNull()
+        val r = FloatArray(1)
+        if (last != null) Location.distanceBetween(last[0], last[1], l.latitude, l.longitude, r)
+        if (last == null || r[0] >= 150f) path += doubleArrayOf(l.latitude, l.longitude)
+        if (spd >= 2f) lastMoving = now
+        crashCheck(spd)
+    }
+
+    private fun startTrip(at: Location) {
+        tripOn = true; tripStart = System.currentTimeMillis(); tripStartLoc = at
+        tripDist = 0.0; tripMax = 0f; over70 = 0L; hardBrakes = 0; rapidAccel = 0; lastMoving = tripStart
+        path.clear(); path += doubleArrayOf(at.latitude, at.longitude)
+        if (store.crashDetection) startSensor()
+        request(fast = true)
+        lastFix?.let { Cloud.upload(this, it, driving = true) }
+    }
+
+    /** Ends the drive after 3 minutes without moving. */
+    private val tripCheck = object : Runnable {
+        override fun run() {
+            if (tripOn && System.currentTimeMillis() - lastMoving > 3 * 60_000L) endTrip()
+            main.postDelayed(this, 30_000L)
+        }
+    }
+
+    private fun endTrip() {
+        tripOn = false; fastFixes = 0
+        stopSensor()
+        val end = lastFix
+        val start = tripStartLoc
+        val dist = tripDist; val max = tripMax; val o70 = over70; val hb = hardBrakes; val ra = rapidAccel
+        val t0 = tripStart; val t1 = lastMoving; val pts = ArrayList(path)
+        request(fast = false)
+        end?.let { Cloud.upload(this, it, driving = false) }
+        if (dist < 1000 || start == null || end == null) return
+        val ctx = applicationContext
+        Thread {
+            val from = Geo.describe(ctx, start.latitude, start.longitude)
+            val to = Geo.describe(ctx, end.latitude, end.longitude)
+            val trip = Trip("", "", t0, t1, dist, max, hb, ra, o70, from, to, pts)
+            Cloud.saveTrip(ctx, trip)
+            Cloud.sendEvent(ctx, "drive", "${store.name} drove %.1f mi to %s (top speed %d mph)".format(trip.miles, to, trip.maxMph), end)
+        }.start()
+    }
+
+    // ---------- Crash detection ----------
+
+    private var sensorOn = false
+    private var impactAt = 0L
+    private var speedBeforeImpact = 0f
+
+    private fun startSensor() {
+        if (sensorOn) return
+        val sm = getSystemService(SensorManager::class.java) ?: return
+        val acc = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        sensorOn = sm.registerListener(this, acc, SensorManager.SENSOR_DELAY_GAME)
+    }
+
+    private fun stopSensor() {
+        if (!sensorOn) return
+        getSystemService(SensorManager::class.java)?.unregisterListener(this)
+        sensorOn = false
+    }
+
+    override fun onSensorChanged(e: SensorEvent) {
+        val g = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+        val now = System.currentTimeMillis()
+        // Over ~4g while driving at 20 mph+: a possible impact. Confirmed only if the car then stops.
+        if (g > 40f && now - impactAt > 30_000L) {
+            val v = lastFix?.let { if (it.hasSpeed()) it.speed else 0f } ?: 0f
+            if (v > 9f) { impactAt = now; speedBeforeImpact = v }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    private fun crashCheck(spd: Float) {
+        if (impactAt == 0L) return
+        val since = System.currentTimeMillis() - impactAt
+        if (since > 30_000L) { impactAt = 0L; return }
+        if (spd < 2f && speedBeforeImpact > 9f) { impactAt = 0L; crashSuspected(test = false) }
+    }
+
+    private val crashTimeout = Runnable { sendCrash() }
+    private var crashTest = false
+
+    private fun crashSuspected(test: Boolean) {
+        if (crashDeadline > 0) return
+        crashTest = test
+        crashDeadline = System.currentTimeMillis() + 60_000L
+        val full = PendingIntent.getActivity(this, 3, Intent(this, CrashActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+        val ok = PendingIntent.getService(this, 4, Intent(this, LocationService::class.java).setAction(ACTION_CRASH_OK), PendingIntent.FLAG_IMMUTABLE)
+        val help = PendingIntent.getService(this, 5, Intent(this, LocationService::class.java).setAction(ACTION_CRASH_HELP), PendingIntent.FLAG_IMMUTABLE)
+        val n = NotificationCompat.Builder(this, SOS)
+            .setSmallIcon(R.drawable.ic_notify)
+            .setContentTitle(if (test) "Crash detection test" else "Were you in a crash?")
+            .setContentText("Your family will be alerted in 60 seconds unless you tap I'm OK")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setFullScreenIntent(full, true)
+            .setContentIntent(full)
+            .setOngoing(true)
+            .addAction(0, "I'm OK", ok)
+            .addAction(0, "Get help now", help)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(CRASH_NOTE, n)
+        main.postDelayed(crashTimeout, 60_000L)
+    }
+
+    private fun cancelCrash() {
+        main.removeCallbacks(crashTimeout)
+        crashDeadline = 0L
+        getSystemService(NotificationManager::class.java).cancel(CRASH_NOTE)
+    }
+
+    private fun sendCrash() {
+        val wasTest = crashTest
+        cancelCrash()
+        if (wasTest) return
+        val l = lastFix
+        val ctx = applicationContext
+        Thread {
+            val where = l?.let { " near " + Geo.describe(ctx, it.latitude, it.longitude) } ?: ""
+            Cloud.sendEvent(ctx, "crash", "Possible crash: ${store.name} may need help$where", l)
+        }.start()
+    }
+
+    // ---------- Family alerts → notifications ----------
+
+    private fun onFamilyEvent(e: FamilyEvent) {
+        if (!seenEvents.add(e.id)) return
+        if (e.uid == Cloud.myUid) return
+        if (e.timeMs < startedAt - 2 * 60_000L) return
+        val urgent = e.type == "sos" || e.type == "crash"
+        val wanted = when (e.type) {
+            "arrive", "leave" -> store.placeAlerts
+            "lowbatt" -> store.batteryAlerts
+            "drive" -> store.driveAlerts
+            else -> true
+        }
+        if (!wanted) return
+        val title = when (e.type) {
+            "sos" -> "🚨 SOS from ${e.name}"
+            "crash" -> "🚨 Possible crash: ${e.name}"
+            "checkin" -> "${e.name} checked in"
+            "arrive", "leave" -> e.name
+            "lowbatt" -> "Low battery"
+            "drive" -> "Drive finished"
+            else -> e.name
+        }
+        val open = PendingIntent.getActivity(this, e.id.hashCode(),
+            Intent(this, MainActivity::class.java).putExtra("focus", e.uid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val b = NotificationCompat.Builder(this, if (urgent) SOS else ALERTS)
+            .setSmallIcon(R.drawable.ic_notify)
+            .setContentTitle(title)
+            .setContentText(e.text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(e.text))
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .setPriority(if (urgent) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_DEFAULT)
+        if (urgent) b.setCategory(NotificationCompat.CATEGORY_ALARM)
+        if (e.lat != null && e.lon != null) {
+            val nav = PendingIntent.getActivity(this, e.id.hashCode() + 1,
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:${e.lat},${e.lon}?q=${e.lat},${e.lon}(${android.net.Uri.encode(e.name)})")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(0, "Navigate", nav)
+        }
+        try { getSystemService(NotificationManager::class.java).notify(e.id.hashCode(), b.build()) } catch (_: Exception) { }
     }
 
     override fun onDestroy() {
         running = false
-        main.removeCallbacks(heartbeat)
+        if (tripOn) endTrip()
+        stopSensor()
+        regs.forEach { it.remove() }; regs.clear()
+        main.removeCallbacksAndMessages(null)
         try { fused.removeLocationUpdates(callback) } catch (_: Exception) { }
         super.onDestroy()
     }

@@ -57,26 +57,36 @@ import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import java.util.Locale
 
-private val Bg = Color(0xFF0E1116)
-private val Card = Color(0xFF1A1F27)
-private val Accent = Color(0xFFFF7A59)
-private val Dim = Color(0xFF9AA4B2)
-private val Good = Color(0xFF7CE08A)
-private val Warn = Color(0xFFFFC857)
-private val Palette = listOf(0xFFFF7A59, 0xFF4FC3F7, 0xFF7CE08A, 0xFFFFC857, 0xFFB39DDB, 0xFFF06292, 0xFF4DB6AC, 0xFFFF8A65)
+val Bg = Color(0xFF0E1116)
+val Card = Color(0xFF1A1F27)
+val Accent = Color(0xFFFF7A59)
+val Dim = Color(0xFF9AA4B2)
+val Good = Color(0xFF7CE08A)
+val Warn = Color(0xFFFFC857)
+val Palette = listOf(0xFFFF7A59, 0xFF4FC3F7, 0xFF7CE08A, 0xFFFFC857, 0xFFB39DDB, 0xFFF06292, 0xFF4DB6AC, 0xFFFF8A65)
 
 fun colourFor(uid: String) = Palette[(uid.hashCode() and 0x7fffffff) % Palette.size]
 
 class MainActivity : ComponentActivity() {
-    companion object { val resumes = MutableStateFlow(0) }
+    companion object {
+        val resumes = MutableStateFlow(0)
+        /** Member to show when opened from an alert. */
+        val focusUid = MutableStateFlow<String?>(null)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent?.getStringExtra("focus")?.let { focusUid.value = it }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Card, onPrimary = Color.Black)) {
                 Surface(Modifier.fillMaxSize(), color = Bg) { Root() }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra("focus")?.let { focusUid.value = it }
     }
 
     override fun onResume() {
@@ -102,7 +112,7 @@ fun Root() {
     when {
         !inFamily -> Onboarding { inFamily = true; LocationService.startIfNeeded(ctx) }
         !perms && !skipSetup -> PermissionSetup(tick) { skipSetup = true; LocationService.startIfNeeded(ctx) }
-        else -> FamilyScreen(onLeft = { inFamily = false })
+        else -> Home(onLeft = { inFamily = false })
     }
 }
 
@@ -228,211 +238,6 @@ fun Step(n: Int, title: String, body: String, done: Boolean, enabled: Boolean = 
             Text(body, color = Dim, fontSize = 14.sp)
         }
         if (!done) { Spacer(Modifier.width(8.dp)); Button(onClick, enabled = enabled) { Text("Allow") } }
-    }
-}
-
-// ---------------- Family ----------------
-
-fun ago(ms: Long): String {
-    if (ms <= 0) return "not seen yet"
-    val m = (System.currentTimeMillis() - ms) / 60_000
-    return when {
-        m < 1 -> "just now"
-        m < 60 -> "${m} min ago"
-        m < 60 * 24 -> "${m / 60} hr ago"
-        else -> "${m / (60 * 24)} days ago"
-    }
-}
-
-@Suppress("DEPRECATION")
-suspend fun placeName(ctx: Context, lat: Double, lon: Double): String? = withContext(Dispatchers.IO) {
-    try {
-        val a = Geocoder(ctx, Locale.UK).getFromLocation(lat, lon, 1)?.firstOrNull() ?: return@withContext null
-        listOfNotNull(a.thoroughfare ?: a.featureName, a.locality ?: a.subAdminArea).distinct().joinToString(", ").ifBlank { null }
-    } catch (_: Exception) { null }
-}
-
-fun navigateTo(ctx: Context, m: Member) {
-    val lat = m.lat ?: return; val lon = m.lon ?: return
-    val uri = Uri.parse("geo:$lat,$lon?q=$lat,$lon(${Uri.encode(m.name)})")
-    val zipvia = Intent(Intent.ACTION_VIEW, uri).setPackage("com.daveg.apex")
-    val i = if (zipvia.resolveActivity(ctx.packageManager) != null) zipvia else Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), "Navigate with")
-    try { ctx.startActivity(i) } catch (_: Exception) { }
-}
-
-fun markerIcon(ctx: Context, m: Member): BitmapDrawable {
-    val d = ctx.resources.displayMetrics.density
-    val size = (44 * d).toInt()
-    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val c = Canvas(bmp)
-    val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    val stale = System.currentTimeMillis() - m.updatedMs > 60 * 60_000L
-    p.color = android.graphics.Color.WHITE; c.drawCircle(size / 2f, size / 2f, size / 2f, p)
-    p.color = if (stale) 0xFF7A828E.toInt() else colourFor(m.uid).toInt(); c.drawCircle(size / 2f, size / 2f, size / 2f - 3 * d, p)
-    p.color = android.graphics.Color.BLACK; p.textSize = 20 * d; p.textAlign = Paint.Align.CENTER; p.isFakeBoldText = true
-    c.drawText(m.name.take(1).uppercase(), size / 2f, size / 2f - (p.descent() + p.ascent()) / 2, p)
-    return BitmapDrawable(ctx.resources, bmp)
-}
-
-@Composable
-fun FamilyScreen(onLeft: () -> Unit) {
-    val ctx = LocalContext.current
-    val store = remember { Store(ctx) }
-    val scope = rememberCoroutineScope()
-    var members by remember { mutableStateOf(Member.listFromJson(store.membersJson)) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var sharing by remember { mutableStateOf(store.sharing) }
-    var menu by remember { mutableStateOf(false) }
-    var showInvite by remember { mutableStateOf(false) }
-    var showLeave by remember { mutableStateOf(false) }
-    var showUpdate by remember { mutableStateOf(false) }
-    var focus by remember { mutableStateOf<GeoPoint?>(null) }
-    var fitted by remember { mutableStateOf(false) }
-    val places = remember { mutableStateMapOf<String, String>() }
-    var nowTick by remember { mutableStateOf(0) }
-
-    DisposableEffect(Unit) {
-        var reg: com.google.firebase.firestore.ListenerRegistration? = null
-        val job = scope.launch {
-            try { Cloud.signIn(); reg = Cloud.listen(ctx, { members = it; error = null }, { error = it }) }
-            catch (e: Exception) { error = "Can't connect: ${e.message}" }
-        }
-        onDispose { job.cancel(); reg?.remove() }
-    }
-    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(30_000); nowTick++ } }
-    LaunchedEffect(members) {
-        for (m in members) {
-            val lat = m.lat ?: continue; val lon = m.lon ?: continue
-            placeName(ctx, lat, lon)?.let { places[m.uid] = it }
-        }
-    }
-
-    val me = Cloud.myUid
-    val sorted = remember(members, nowTick) { members.sortedWith(compareBy<Member> { it.uid != me }.thenByDescending { it.updatedMs }) }
-
-    Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        // Top bar
-        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(store.familyName.ifBlank { "Family" }, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(if (sharing) "Sharing your location" else "Sharing paused", color = if (sharing) Good else Warn, fontSize = 13.sp)
-            }
-            Switch(sharing, { on ->
-                sharing = on; store.sharing = on
-                if (on) LocationService.startIfNeeded(ctx) else { Cloud.upload(ctx, null, paused = true); LocationService.stop(ctx) }
-            })
-            Box {
-                IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Menu", tint = Color.White) }
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem({ Text("Invite someone") }, { menu = false; showInvite = true }, leadingIcon = { Icon(Icons.Default.PersonAdd, null) })
-                    DropdownMenuItem({ Text("Check for update") }, { menu = false; showUpdate = true }, leadingIcon = { Icon(Icons.Default.SystemUpdate, null) })
-                    DropdownMenuItem({ Text("Leave family") }, { menu = false; showLeave = true }, leadingIcon = { Icon(Icons.Default.Logout, null) })
-                }
-            }
-        }
-
-        // Map
-        Box(Modifier.fillMaxWidth().weight(1.1f).padding(horizontal = 12.dp).clip(RoundedCornerShape(18.dp))) {
-            AndroidView(factory = { c ->
-                MapView(c).apply {
-                    setTileSource(TileSourceFactory.MAPNIK)
-                    setMultiTouchControls(true)
-                    zoomController.setVisibility(org.osmdroid.views.CustomZoomButtonsController.Visibility.NEVER)
-                    controller.setZoom(6.0); controller.setCenter(GeoPoint(54.0, -2.5))
-                }
-            }, update = { map ->
-                map.overlays.removeAll { it is Marker }
-                val pts = mutableListOf<GeoPoint>()
-                for (m in sorted) {
-                    if (m.paused) continue
-                    val lat = m.lat ?: continue; val lon = m.lon ?: continue
-                    val gp = GeoPoint(lat, lon); pts += gp
-                    map.overlays.add(Marker(map).apply {
-                        position = gp; icon = markerIcon(ctx, m); setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                        title = m.name; snippet = ago(m.updatedMs)
-                    })
-                }
-                focus?.let { f -> map.controller.animateTo(f, 16.0, 600L); focus = null }
-                if (!fitted && pts.isNotEmpty()) {
-                    fitted = true
-                    map.post {
-                        if (pts.size == 1) { map.controller.setZoom(15.0); map.controller.setCenter(pts[0]) }
-                        else map.zoomToBoundingBox(BoundingBox.fromGeoPoints(pts).increaseByScale(1.5f), false, 60)
-                    }
-                }
-                map.invalidate()
-            }, modifier = Modifier.fillMaxSize())
-            SmallFloatingActionButton({ fitted = false }, Modifier.align(Alignment.BottomEnd).padding(10.dp), containerColor = Card) {
-                Icon(Icons.Default.ZoomOutMap, "Show everyone", tint = Color.White)
-            }
-        }
-
-        error?.let { Text(it, color = Accent, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp), fontSize = 13.sp) }
-
-        // List
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (sorted.size <= 1) item {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(16.dp)) {
-                    Text("Just you so far", color = Color.White, fontWeight = FontWeight.SemiBold)
-                    Text("Invite the family: they install Huddle and enter code ${store.code}.", color = Dim, fontSize = 14.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Button({ showInvite = true }) { Text("Invite") }
-                }
-            }
-            items(sorted, key = { it.uid }) { m ->
-                MemberRow(m, m.uid == me, places[m.uid], nowTick,
-                    onShow = { if (m.lat != null && m.lon != null) focus = GeoPoint(m.lat, m.lon) },
-                    onGo = { navigateTo(ctx, m) })
-            }
-        }
-    }
-
-    if (showInvite) InviteDialog(store.familyName, store.code) { showInvite = false }
-    if (showUpdate) UpdateDialog { showUpdate = false }
-    if (showLeave) AlertDialog(onDismissRequest = { showLeave = false },
-        title = { Text("Leave ${store.familyName}?") },
-        text = { Text("You'll stop sharing and won't see the family. You can rejoin with the code ${store.code}.") },
-        confirmButton = { TextButton({
-            showLeave = false
-            scope.launch { LocationService.stop(ctx); Cloud.leaveFamily(ctx); onLeft() }
-        }) { Text("Leave") } },
-        dismissButton = { TextButton({ showLeave = false }) { Text("Cancel") } })
-}
-
-@Composable
-fun MemberRow(m: Member, isMe: Boolean, place: String?, tick: Int, onShow: () -> Unit, onGo: () -> Unit) {
-    val stale = System.currentTimeMillis() - m.updatedMs > 60 * 60_000L
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).clickable { onShow() }.padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(44.dp).clip(CircleShape).background(if (stale) Color(0xFF7A828E) else Color(colourFor(m.uid))), contentAlignment = Alignment.Center) {
-            Text(m.name.take(1).uppercase(), color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(if (isMe) "${m.name} (you)" else m.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-            val where = when {
-                m.paused -> "Sharing paused"
-                m.lat == null -> "Waiting for location"
-                else -> place ?: "Locating…"
-            }
-            Text(where, color = if (m.paused) Warn else Color(0xFFD6DCE4), fontSize = 14.sp, maxLines = 1)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(ago(m.updatedMs).also { tick.hashCode() }, color = if (stale) Warn else Dim, fontSize = 13.sp)
-                val mph = m.speedMps?.let { (it * 2.237f).toInt() } ?: 0
-                if (!m.paused && mph >= 5) Text("  ·  $mph mph", color = Dim, fontSize = 13.sp)
-                m.battery?.let { b ->
-                    Text("  ·  ", color = Dim, fontSize = 13.sp)
-                    Icon(if (m.charging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd, null,
-                        tint = if (b <= 15 && !m.charging) Accent else Dim, modifier = Modifier.size(14.dp))
-                    Text("$b%", color = if (b <= 15 && !m.charging) Accent else Dim, fontSize = 13.sp)
-                }
-            }
-        }
-        if (!isMe && !m.paused && m.lat != null) {
-            FilledTonalButton(onGo, contentPadding = PaddingValues(horizontal = 12.dp)) {
-                Icon(Icons.Default.Navigation, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Go")
-            }
-        }
     }
 }
 

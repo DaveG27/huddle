@@ -6,19 +6,41 @@ import android.content.Context
 class Store(ctx: Context) {
     private val p = ctx.applicationContext.getSharedPreferences("huddle", Context.MODE_PRIVATE)
 
-    var name: String get() = p.getString("name", "") ?: ""; set(v) = p.edit().putString("name", v).apply()
-    var familyId: String get() = p.getString("family", "") ?: ""; set(v) = p.edit().putString("family", v).apply()
-    var familyName: String get() = p.getString("family_name", "") ?: ""; set(v) = p.edit().putString("family_name", v).apply()
-    var code: String get() = p.getString("code", "") ?: ""; set(v) = p.edit().putString("code", v).apply()
+    private fun str(k: String, d: String = "") = p.getString(k, d) ?: d
+    private fun put(k: String, v: String) = p.edit().putString(k, v).apply()
+    private fun bool(k: String, d: Boolean) = p.getBoolean(k, d)
+    private fun put(k: String, v: Boolean) = p.edit().putBoolean(k, v).apply()
+
+    var name: String get() = str("name"); set(v) = put("name", v)
+    var colour: Long get() = p.getLong("colour", 0L); set(v) = p.edit().putLong("colour", v).apply()
+    var emoji: String get() = str("emoji"); set(v) = put("emoji", v)
+    var familyId: String get() = str("family"); set(v) = put("family", v)
+    var familyName: String get() = str("family_name"); set(v) = put("family_name", v)
+    var code: String get() = str("code"); set(v) = put("code", v)
+    var owner: String get() = str("owner"); set(v) = put("owner", v)
     /** Sharing my location (the person can pause it any time). */
-    var sharing: Boolean get() = p.getBoolean("sharing", true); set(v) = p.edit().putBoolean("sharing", v).apply()
+    var sharing: Boolean get() = bool("sharing", true); set(v) = put("sharing", v)
     /** Last copy of the family's locations (JSON), so Zipvia and the app open instantly. */
-    var membersJson: String get() = p.getString("members", "[]") ?: "[]"; set(v) = p.edit().putString("members", v).apply()
-    var askedBattery: Boolean get() = p.getBoolean("asked_batt", false); set(v) = p.edit().putBoolean("asked_batt", v).apply()
+    var membersJson: String get() = str("members", "[]"); set(v) = put("members", v)
+    var placesJson: String get() = str("places", "[]"); set(v) = put("places", v)
+    var askedBattery: Boolean get() = bool("asked_batt", false); set(v) = put("asked_batt", v)
+
+    // Alerts I want to receive
+    var placeAlerts: Boolean get() = bool("a_place", true); set(v) = put("a_place", v)
+    var batteryAlerts: Boolean get() = bool("a_batt", true); set(v) = put("a_batt", v)
+    var driveAlerts: Boolean get() = bool("a_drive", false); set(v) = put("a_drive", v)
+    var crashDetection: Boolean get() = bool("crash", true); set(v) = put("crash", v)
+
+    // Internal state for the sharing service
+    var insidePlaces: Set<String> get() = p.getStringSet("inside", emptySet()) ?: emptySet(); set(v) = p.edit().putStringSet("inside", v).apply()
+    var knownPlaces: Set<String> get() = p.getStringSet("known", emptySet()) ?: emptySet(); set(v) = p.edit().putStringSet("known", v).apply()
+    var lowBattSent: Boolean get() = bool("lowb", false); set(v) = put("lowb", v)
+    var lastPrune: Long get() = p.getLong("prune", 0L); set(v) = p.edit().putLong("prune", v).apply()
 
     val inFamily: Boolean get() = familyId.isNotBlank()
 
     fun leaveFamily() {
-        p.edit().remove("family").remove("family_name").remove("code").putString("members", "[]").apply()
+        p.edit().remove("family").remove("family_name").remove("code").remove("owner").remove("inside").remove("known")
+            .putString("members", "[]").putString("places", "[]").apply()
     }
 }

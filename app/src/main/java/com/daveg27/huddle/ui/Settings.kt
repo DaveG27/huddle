@@ -1,0 +1,174 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.daveg27.huddle.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.daveg27.huddle.BuildConfig
+import com.daveg27.huddle.Cloud
+import com.daveg27.huddle.LocationService
+import com.daveg27.huddle.Member
+import com.daveg27.huddle.Store
+import kotlinx.coroutines.launch
+
+private val Emojis = listOf("", "😀", "😎", "🚗", "🏃", "👩", "👨", "👧", "👦", "👵", "👴", "🐶", "⭐", "❤️", "⚽")
+
+@Composable
+fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(title, color = Accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        content()
+    }
+}
+
+@Composable
+fun ToggleRow(title: String, sub: String?, value: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 16.sp)
+            if (sub != null) Text(sub, color = Dim, fontSize = 13.sp)
+        }
+        Switch(value, onChange)
+    }
+}
+
+@Composable
+fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
+    val ctx = LocalContext.current
+    val store = remember { Store(ctx) }
+    val scope = rememberCoroutineScope()
+    val me = Cloud.myUid
+    val isOwner = me != null && store.owner == me
+    var name by remember { mutableStateOf(store.name) }
+    var colour by remember { mutableStateOf(if (store.colour != 0L) store.colour else colourFor(me ?: "")) }
+    var emoji by remember { mutableStateOf(store.emoji) }
+    var familyName by remember(st.familyTick) { mutableStateOf(store.familyName) }
+    var saved by remember { mutableStateOf<String?>(null) }
+    var placeAlerts by remember { mutableStateOf(store.placeAlerts) }
+    var battAlerts by remember { mutableStateOf(store.batteryAlerts) }
+    var driveAlerts by remember { mutableStateOf(store.driveAlerts) }
+    var crash by remember { mutableStateOf(store.crashDetection) }
+    var showInvite by remember { mutableStateOf(false) }
+    var showUpdate by remember { mutableStateOf(false) }
+    var showLeave by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<Member?>(null) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Settings", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp, top = 4.dp))
+
+        Section("You") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(56.dp).clip(CircleShape).background(Color(colour)), contentAlignment = Alignment.Center) {
+                    Text(emoji.ifBlank { name.take(1).uppercase() }, color = Color.Black, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(12.dp))
+                OutlinedTextField(name, { name = it.take(20) }, Modifier.weight(1f), label = { Text("Your name") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
+            }
+            Text("Colour", color = Dim, fontSize = 13.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (c in Palette) {
+                    Box(Modifier.size(36.dp).clip(CircleShape).background(Color(c))
+                        .then(if (c == colour) Modifier.border(3.dp, Color.White, CircleShape) else Modifier).clickable { colour = c })
+                }
+            }
+            Text("Map icon", color = Dim, fontSize = 13.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (e in Emojis) {
+                    Box(Modifier.size(40.dp).clip(CircleShape).background(if (e == emoji) Accent.copy(alpha = 0.35f) else Bg).clickable { emoji = e },
+                        contentAlignment = Alignment.Center) { Text(e.ifBlank { "Aa" }, fontSize = if (e.isBlank()) 13.sp else 20.sp, color = Color.White) }
+                }
+            }
+            Button({ Cloud.updateProfile(ctx, name.trim().ifBlank { store.name }, colour, emoji); saved = "Saved" }, enabled = name.isNotBlank()) { Text("Save") }
+            saved?.let { Text(it, color = Good, fontSize = 13.sp) }
+        }
+
+        Section("Family") {
+            if (isOwner) {
+                OutlinedTextField(familyName, { familyName = it.take(24) }, Modifier.fillMaxWidth(), label = { Text("Family name") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
+                Button({ scope.launch { try { Cloud.renameFamily(ctx, familyName.trim()); saved = "Family renamed" } catch (e: Exception) { saved = "Couldn't rename: ${e.message}" } } },
+                    enabled = familyName.isNotBlank() && familyName.trim() != store.familyName) { Text("Rename family") }
+            } else Text(store.familyName, color = Color.White, fontSize = 17.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Family code", color = Dim, fontSize = 13.sp)
+                    Text(store.code.chunked(3).joinToString(" "), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                }
+                Button({ showInvite = true }) { Text("Invite") }
+            }
+            Text("Members", color = Dim, fontSize = 13.sp)
+            for (m in st.members.sortedBy { it.uid != me }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(32.dp).clip(CircleShape).background(Color(m.colourValue())), contentAlignment = Alignment.Center) {
+                        Text(m.label(), color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(m.name + (if (m.uid == me) " (you)" else "") + (if (m.uid == store.owner) " · owner" else ""), color = Color.White, modifier = Modifier.weight(1f))
+                    if (isOwner && m.uid != me) TextButton({ removing = m }) { Text("Remove", color = Accent) }
+                }
+            }
+        }
+
+        Section("Alerts") {
+            ToggleRow("Arrivals & departures", "When someone gets to or leaves a saved place", placeAlerts) { placeAlerts = it; store.placeAlerts = it }
+            ToggleRow("Low battery", "When someone's phone drops to 15%", battAlerts) { battAlerts = it; store.batteryAlerts = it }
+            ToggleRow("Finished drives", "Each time someone finishes a drive", driveAlerts) { driveAlerts = it; store.driveAlerts = it }
+            Text("SOS, crash and check-in alerts always come through. Alerts arrive while your own sharing is on.", color = Dim, fontSize = 12.sp)
+        }
+
+        Section("Safety") {
+            ToggleRow("Crash detection", "If a big impact is followed by the car stopping, you get 60 seconds to say you're OK before the family is alerted", crash) {
+                crash = it; store.crashDetection = it
+            }
+            OutlinedButton({ LocationService.send(ctx, LocationService.ACTION_TEST_CRASH) }, enabled = crash) { Text("Test the crash screen (doesn't alert anyone)") }
+        }
+
+        Section("App") {
+            Text("Huddle ${BuildConfig.VERSION_NAME}", color = Color.White)
+            OutlinedButton({ showUpdate = true }) { Text("Check for update") }
+            OutlinedButton({ showLeave = true }) { Text("Leave family", color = Accent) }
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+
+    if (showInvite) InviteDialog(store.familyName, store.code) { showInvite = false }
+    if (showUpdate) UpdateDialog { showUpdate = false }
+    if (showLeave) AlertDialog(onDismissRequest = { showLeave = false },
+        title = { Text("Leave ${store.familyName}?") },
+        text = { Text("You'll stop sharing and won't see the family. You can rejoin with the code ${store.code}.") },
+        confirmButton = { TextButton({
+            showLeave = false
+            scope.launch { LocationService.stop(ctx); Cloud.leaveFamily(ctx); onLeft() }
+        }) { Text("Leave") } },
+        dismissButton = { TextButton({ showLeave = false }) { Text("Cancel") } })
+    removing?.let { m ->
+        AlertDialog(onDismissRequest = { removing = null },
+            title = { Text("Remove ${m.name}?") },
+            text = { Text("They'll stop seeing the family and can't rejoin with the code.") },
+            confirmButton = { TextButton({
+                removing = null
+                scope.launch { try { Cloud.removeMember(ctx, m.uid) } catch (e: Exception) { saved = "Couldn't remove: ${e.message}" } }
+            }) { Text("Remove", color = Accent) } },
+            dismissButton = { TextButton({ removing = null }) { Text("Cancel") } })
+    }
+}

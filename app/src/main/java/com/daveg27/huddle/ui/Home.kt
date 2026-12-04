@@ -1,0 +1,346 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.daveg27.huddle.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.daveg27.huddle.Cloud
+import com.daveg27.huddle.FamilyEvent
+import com.daveg27.huddle.Geo
+import com.daveg27.huddle.LocationService
+import com.daveg27.huddle.Member
+import com.daveg27.huddle.Place
+import com.daveg27.huddle.Store
+import com.google.android.gms.location.LocationServices
+import com.google.firebase.firestore.ListenerRegistration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import org.osmdroid.util.GeoPoint
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+fun ago(ms: Long): String {
+    if (ms <= 0) return "not seen yet"
+    val m = (System.currentTimeMillis() - ms) / 60_000
+    return when {
+        m < 1 -> "just now"
+        m < 60 -> "$m min ago"
+        m < 60 * 24 -> "${m / 60} hr ago"
+        else -> "${m / (60 * 24)} days ago"
+    }
+}
+
+fun Member.colourValue(): Long = if (colour != 0L) colour else colourFor(uid)
+fun Member.label(): String = emoji.ifBlank { name.take(1).uppercase() }
+val Member.stale: Boolean get() = System.currentTimeMillis() - updatedMs > 60 * 60_000L
+
+fun navigateTo(ctx: Context, name: String, lat: Double, lon: Double) {
+    val uri = Uri.parse("geo:$lat,$lon?q=$lat,$lon(${Uri.encode(name)})")
+    val zipvia = Intent(Intent.ACTION_VIEW, uri).setPackage("com.daveg.apex")
+    val i = if (zipvia.resolveActivity(ctx.packageManager) != null) zipvia else Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), "Navigate with")
+    try { ctx.startActivity(i) } catch (_: Exception) { }
+}
+
+/** Sends an alert with my current position and place name. */
+@SuppressLint("MissingPermission")
+suspend fun sendWithLocation(ctx: Context, type: String, text: (String) -> String) {
+    val l = try { LocationServices.getFusedLocationProviderClient(ctx).lastLocation.await() } catch (_: Exception) { null }
+    val where = if (l != null) withContext(Dispatchers.IO) { Geo.describe(ctx, l.latitude, l.longitude) } else "unknown location"
+    Cloud.sendEvent(ctx, type, text(where), l)
+}
+
+class HomeState {
+    var members by mutableStateOf<List<Member>>(emptyList())
+    var places by mutableStateOf<List<Place>>(emptyList())
+    var error by mutableStateOf<String?>(null)
+    var familyTick by mutableStateOf(0)
+    var driverUid by mutableStateOf<String?>(null)
+}
+
+@Composable
+fun Home(onLeft: () -> Unit) {
+    val ctx = LocalContext.current
+    val store = remember { Store(ctx) }
+    val st = remember { HomeState().apply { members = Member.listFromJson(store.membersJson); places = Place.listFromJson(store.placesJson) } }
+    var tab by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    DisposableEffect(Unit) {
+        val regs = mutableListOf<ListenerRegistration>()
+        val job = scope.launch {
+            try {
+                Cloud.signIn()
+                Cloud.listen(ctx, { st.members = it; st.error = null }, { st.error = it })?.let { regs += it }
+                Cloud.listenPlaces(ctx) { st.places = it }?.let { regs += it }
+                Cloud.listenFamily(ctx) { st.familyTick++ }?.let { regs += it }
+                Cloud.listenRemoved(ctx) {
+                    LocationService.stop(ctx); store.leaveFamily(); onLeft()
+                }?.let { regs += it }
+            } catch (e: Exception) { st.error = "Can't connect: ${e.message}" }
+        }
+        onDispose { job.cancel(); regs.forEach { it.remove() } }
+    }
+    val focus by MainActivity.focusUid.collectAsState()
+    LaunchedEffect(focus) { if (focus != null) tab = 0 }
+
+    Scaffold(containerColor = Bg, bottomBar = {
+        NavigationBar(containerColor = Card) {
+            val items = listOf("Map" to Icons.Default.Map, "Places" to Icons.Default.Place, "Driving" to Icons.Default.DirectionsCar, "Settings" to Icons.Default.Settings)
+            items.forEachIndexed { i, (label, icon) ->
+                NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, label) }, label = { Text(label) })
+            }
+        }
+    }) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (tab) {
+                0 -> MapTab(st, onDrives = { st.driverUid = it; tab = 2 })
+                1 -> PlacesTab(st)
+                2 -> DrivingTab(st)
+                3 -> SettingsTab(st, onLeft)
+            }
+        }
+    }
+}
+
+@Composable
+fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val store = remember { Store(ctx) }
+    val scope = rememberCoroutineScope()
+    var sharing by remember { mutableStateOf(store.sharing) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var focusKey by remember { mutableStateOf(0) }
+    var fitKey by remember { mutableStateOf(0) }
+    var historyDay by remember { mutableStateOf<Long?>(null) }
+    var history by remember { mutableStateOf<List<Triple<Long, Double, Double>>>(emptyList()) }
+    var showSos by remember { mutableStateOf(false) }
+    var showInvite by remember { mutableStateOf(false) }
+    var showAlerts by remember { mutableStateOf(false) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    val places = remember { mutableStateMapOf<String, String>() }
+    var nowTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(Unit) { while (true) { delay(30_000); nowTick++ } }
+    LaunchedEffect(st.members) {
+        for (m in st.members) {
+            val lat = m.lat ?: continue; val lon = m.lon ?: continue
+            places[m.uid] = withContext(Dispatchers.IO) { Geo.describe(ctx, lat, lon) }
+        }
+    }
+    val focusReq by MainActivity.focusUid.collectAsState()
+    LaunchedEffect(focusReq, st.members) {
+        val f = focusReq ?: return@LaunchedEffect
+        if (st.members.any { it.uid == f }) { selected = f; focusKey++; MainActivity.focusUid.value = null }
+    }
+    LaunchedEffect(selected, historyDay) {
+        val u = selected; val d = historyDay
+        history = if (u != null && d != null) try { Cloud.loadHistory(ctx, u, d) } catch (_: Exception) { emptyList() } else emptyList()
+        if (d != null) fitKey++
+    }
+    LaunchedEffect(toast) { if (toast != null) { delay(3000); toast = null } }
+
+    val me = Cloud.myUid
+    val sorted = remember(st.members, nowTick) { st.members.sortedWith(compareBy<Member> { it.uid != me }.thenByDescending { it.updatedMs }) }
+    val sel = sorted.firstOrNull { it.uid == selected }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(store.familyName.ifBlank { "Family" } + "".repeat(st.familyTick * 0), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(if (sharing) "Sharing your location" else "Sharing paused", color = if (sharing) Good else Warn, fontSize = 13.sp)
+            }
+            Switch(sharing, { on ->
+                sharing = on; store.sharing = on
+                if (on) LocationService.startIfNeeded(ctx) else { Cloud.upload(ctx, null, paused = true); LocationService.stop(ctx) }
+            })
+            IconButton({ showAlerts = true }) { Icon(Icons.Default.Notifications, "Recent alerts", tint = Color.White) }
+            IconButton({
+                scope.launch { sendWithLocation(ctx, "checkin") { "${store.name} checked in at $it" }; toast = "Check-in sent to the family" }
+            }) { Icon(Icons.Default.CheckCircle, "Check in", tint = Good) }
+            Button({ showSos = true }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White),
+                contentPadding = PaddingValues(horizontal = 12.dp)) { Text("SOS", fontWeight = FontWeight.Bold) }
+        }
+
+        Box(Modifier.fillMaxWidth().weight(1.1f).padding(horizontal = 12.dp).clip(RoundedCornerShape(18.dp))) {
+            val pins = sorted.filter { !it.paused && it.lat != null && it.lon != null && (historyDay == null || it.uid == selected) }
+                .map { Pin(it.uid, it.lat!!, it.lon!!, it.label(), it.colourValue(), it.stale) }
+            OsmMap(pins, Modifier.fillMaxSize(),
+                line = history.map { GeoPoint(it.second, it.third) },
+                zones = st.places.map { Zone(it.lat, it.lon, it.radiusM, it.name) },
+                fitKey = fitKey + (if (pins.isEmpty()) 0 else 1000),
+                focus = sel?.let { m -> if (m.lat != null && m.lon != null && historyDay == null) GeoPoint(m.lat, m.lon) else null },
+                focusKey = if (sel != null && historyDay == null) "${sel.uid}-$focusKey" else null,
+                onPin = { selected = it; focusKey++ })
+            SmallFloatingActionButton({ selected = null; historyDay = null; fitKey++ }, Modifier.align(Alignment.BottomEnd).padding(10.dp), containerColor = Card) {
+                Icon(Icons.Default.ZoomOutMap, "Show everyone", tint = Color.White)
+            }
+            toast?.let { Text(it, color = Color.Black, modifier = Modifier.align(Alignment.TopCenter).padding(10.dp).clip(RoundedCornerShape(12.dp)).background(Good).padding(horizontal = 14.dp, vertical = 8.dp)) }
+        }
+
+        st.error?.let { Text(it, color = Accent, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp), fontSize = 13.sp) }
+
+        if (historyDay != null && sel != null) {
+            HistoryBar(sel.name, historyDay!!, history, onDay = { historyDay = it }, onClose = { historyDay = null; fitKey++ })
+        }
+
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (sorted.size <= 1) item {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(16.dp)) {
+                    Text("Just you so far", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Invite the family: they install Huddle and enter code ${store.code}.", color = Dim, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Button({ showInvite = true }) { Text("Invite") }
+                }
+            }
+            items(sorted, key = { it.uid }) { m ->
+                MemberRow(m, m.uid == me, places[m.uid], nowTick, expanded = m.uid == selected,
+                    onTap = { selected = if (selected == m.uid) null else m.uid; historyDay = null; focusKey++ },
+                    onGo = { if (m.lat != null && m.lon != null) navigateTo(ctx, m.name, m.lat, m.lon) },
+                    onHistory = { selected = m.uid; historyDay = System.currentTimeMillis() },
+                    onDrives = { onDrives(m.uid) })
+            }
+        }
+    }
+
+    if (showInvite) InviteDialog(store.familyName, store.code) { showInvite = false }
+    if (showAlerts) AlertsDialog { showAlerts = false }
+    if (showSos) SosDialog(onSend = {
+        showSos = false
+        scope.launch { sendWithLocation(ctx, "sos") { "${store.name} needs help near $it" }; toast = "SOS sent to the family" }
+    }, onClose = { showSos = false })
+}
+
+@Composable
+fun MemberRow(m: Member, isMe: Boolean, place: String?, tick: Int, expanded: Boolean,
+              onTap: () -> Unit, onGo: () -> Unit, onHistory: () -> Unit, onDrives: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).clickable { onTap() }.padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(if (m.stale) Color(0xFF7A828E) else Color(m.colourValue())), contentAlignment = Alignment.Center) {
+                Text(m.label(), color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isMe) "${m.name} (you)" else m.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    if (m.driving && !m.paused && !m.stale) { Spacer(Modifier.width(6.dp)); Icon(Icons.Default.DirectionsCar, "Driving", tint = Accent, modifier = Modifier.size(16.dp)) }
+                }
+                val where = when {
+                    m.paused -> "Sharing paused"
+                    m.lat == null -> "Waiting for location"
+                    else -> place ?: "Locating…"
+                }
+                Text(where, color = if (m.paused) Warn else Color(0xFFD6DCE4), fontSize = 14.sp, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(ago(m.updatedMs).also { tick.hashCode() }, color = if (m.stale) Warn else Dim, fontSize = 13.sp)
+                    val mph = m.speedMps?.let { (it * 2.237f).toInt() } ?: 0
+                    if (!m.paused && mph >= 5 && !m.stale) Text("  ·  $mph mph", color = Dim, fontSize = 13.sp)
+                    m.battery?.let { b ->
+                        Text("  ·  ", color = Dim, fontSize = 13.sp)
+                        Icon(if (m.charging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd, null,
+                            tint = if (b <= 15 && !m.charging) Accent else Dim, modifier = Modifier.size(14.dp))
+                        Text("$b%", color = if (b <= 15 && !m.charging) Accent else Dim, fontSize = 13.sp)
+                    }
+                }
+            }
+            if (!isMe && !m.paused && m.lat != null) {
+                FilledTonalButton(onGo, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                    Icon(Icons.Default.Navigation, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Go")
+                }
+            }
+        }
+        if (expanded) {
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onHistory) { Icon(Icons.Default.History, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("History") }
+                OutlinedButton(onDrives) { Icon(Icons.Default.DirectionsCar, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Drives") }
+            }
+        }
+    }
+}
+
+@Composable
+fun HistoryBar(name: String, day: Long, pts: List<Triple<Long, Double, Double>>, onDay: (Long) -> Unit, onClose: () -> Unit) {
+    val fmt = remember { SimpleDateFormat("EEE d MMM", Locale.UK) }
+    val tfmt = remember { SimpleDateFormat("HH:mm", Locale.UK) }
+    val isToday = Cloud.dayKey(day) == Cloud.dayKey(System.currentTimeMillis())
+    val oldest = System.currentTimeMillis() - 29 * 86_400_000L
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(14.dp)).background(Card).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        IconButton({ onDay(day - 86_400_000L) }, enabled = day - 86_400_000L >= oldest) { Icon(Icons.Default.ChevronLeft, "Previous day", tint = Color.White) }
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("$name · ${if (isToday) "Today" else fmt.format(Date(day))}", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Text(if (pts.isEmpty()) "No history for this day" else "${tfmt.format(Date(pts.first().first))} – ${tfmt.format(Date(pts.last().first))} · ${pts.size} points",
+                color = Dim, fontSize = 12.sp)
+        }
+        IconButton({ onDay(day + 86_400_000L) }, enabled = !isToday) { Icon(Icons.Default.ChevronRight, "Next day", tint = Color.White) }
+        IconButton(onClose) { Icon(Icons.Default.Close, "Close history", tint = Color.White) }
+    }
+}
+
+@Composable
+fun SosDialog(onSend: () -> Unit, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    AlertDialog(onDismissRequest = onClose,
+        title = { Text("Send an SOS?") },
+        text = { Text("Everyone in your family gets a loud alert with your location.") },
+        confirmButton = {
+            Button(onSend, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White)) { Text("Send SOS") }
+        },
+        dismissButton = {
+            Row {
+                TextButton({ onSend(); ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:999"))) }) { Text("SOS + call 999") }
+                TextButton(onClose) { Text("Cancel") }
+            }
+        })
+}
+
+@Composable
+fun AlertsDialog(close: () -> Unit) {
+    val ctx = LocalContext.current
+    var list by remember { mutableStateOf<List<FamilyEvent>?>(null) }
+    var err by remember { mutableStateOf<String?>(null) }
+    val fmt = remember { SimpleDateFormat("EEE HH:mm", Locale.UK) }
+    LaunchedEffect(Unit) { try { list = Cloud.recentEvents(ctx) } catch (e: Exception) { err = e.message } }
+    AlertDialog(onDismissRequest = close, title = { Text("Recent alerts") },
+        text = {
+            when {
+                err != null -> Text("Couldn't load: $err")
+                list == null -> CircularProgressIndicator()
+                list!!.isEmpty() -> Text("Nothing in the last 3 days.", color = Dim)
+                else -> LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(list!!, key = { it.id }) { e ->
+                        Column {
+                            Text(e.text, color = if (e.type == "sos" || e.type == "crash") Accent else Color.White, fontSize = 15.sp)
+                            Text(fmt.format(Date(e.timeMs)), color = Dim, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(close) { Text("Close") } })
+}

@@ -6,6 +6,8 @@ import android.content.IntentFilter
 import android.location.Location
 import android.os.BatteryManager
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentChange
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -13,6 +15,9 @@ import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** A family member's latest shared position. */
 data class Member(
@@ -25,19 +30,31 @@ data class Member(
     val battery: Int?,
     val charging: Boolean,
     val updatedMs: Long,
-    val paused: Boolean
+    val paused: Boolean,
+    val colour: Long = 0L,
+    val emoji: String = "",
+    val driving: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().put("uid", uid).put("name", name).put("lat", lat ?: JSONObject.NULL).put("lon", lon ?: JSONObject.NULL)
         .put("acc", accuracyM ?: JSONObject.NULL).put("speed", speedMps ?: JSONObject.NULL).put("battery", battery ?: JSONObject.NULL)
-        .put("charging", charging).put("updated", updatedMs).put("paused", paused)
+        .put("charging", charging).put("updated", updatedMs).put("paused", paused).put("colour", colour).put("emoji", emoji).put("driving", driving)
 
     companion object {
         fun fromJson(o: JSONObject) = Member(
             o.optString("uid"), o.optString("name"),
             if (o.isNull("lat")) null else o.optDouble("lat"), if (o.isNull("lon")) null else o.optDouble("lon"),
             if (o.isNull("acc")) null else o.optDouble("acc").toFloat(), if (o.isNull("speed")) null else o.optDouble("speed").toFloat(),
-            if (o.isNull("battery")) null else o.optInt("battery"), o.optBoolean("charging"), o.optLong("updated"), o.optBoolean("paused")
+            if (o.isNull("battery")) null else o.optInt("battery"), o.optBoolean("charging"), o.optLong("updated"), o.optBoolean("paused"),
+            o.optLong("colour"), o.optString("emoji"), o.optBoolean("driving")
         )
+
+        fun fromDoc(d: DocumentSnapshot): Member {
+            val ts = d.getTimestamp("updated")?.toDate()?.time ?: d.getLong("clientTime") ?: 0L
+            return Member(d.id, d.getString("name") ?: "?", d.getDouble("lat"), d.getDouble("lon"),
+                d.getDouble("acc")?.toFloat(), d.getDouble("speed")?.toFloat(), d.getLong("battery")?.toInt(),
+                d.getBoolean("charging") ?: false, ts, d.getBoolean("paused") ?: false,
+                d.getLong("colour") ?: 0L, d.getString("emoji") ?: "", d.getBoolean("driving") ?: false)
+        }
 
         fun listFromJson(s: String): List<Member> = try {
             val a = JSONArray(s); (0 until a.length()).map { fromJson(a.getJSONObject(it)) }
@@ -47,8 +64,41 @@ data class Member(
     }
 }
 
+/** A saved place (Home, Work, School...) with arrive/leave alerts. */
+data class Place(val id: String, val name: String, val lat: Double, val lon: Double, val radiusM: Int, val alerts: Boolean) {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("lat", lat).put("lon", lon).put("r", radiusM).put("alerts", alerts)
+    companion object {
+        fun fromDoc(d: DocumentSnapshot) = Place(d.id, d.getString("name") ?: "Place", d.getDouble("lat") ?: 0.0, d.getDouble("lon") ?: 0.0,
+            (d.getLong("radius") ?: 150L).toInt(), d.getBoolean("alerts") ?: true)
+        fun listFromJson(s: String): List<Place> = try {
+            val a = JSONArray(s); (0 until a.length()).map { a.getJSONObject(it).let { o ->
+                Place(o.optString("id"), o.optString("name"), o.optDouble("lat"), o.optDouble("lon"), o.optInt("r", 150), o.optBoolean("alerts", true)) } }
+        } catch (_: Exception) { emptyList() }
+        fun listToJson(l: List<Place>): String = JSONArray().apply { l.forEach { put(it.toJson()) } }.toString()
+    }
+}
+
+/** A completed drive. */
+data class Trip(
+    val id: String, val uid: String, val startMs: Long, val endMs: Long, val distanceM: Double, val maxMps: Float,
+    val hardBrakes: Int, val rapidAccel: Int, val over70Ms: Long, val fromName: String, val toName: String, val path: List<DoubleArray>
+) {
+    val miles get() = distanceM / 1609.34
+    val maxMph get() = (maxMps * 2.237f).toInt()
+    val minutes get() = ((endMs - startMs) / 60_000).toInt()
+    /** 0-100, like a driving score: knocks points off for harsh braking/acceleration and time over 70. */
+    val score: Int get() {
+        val per10 = 10.0 / miles.coerceAtLeast(1.0)
+        val p = 100 - hardBrakes * 6 * per10 - rapidAccel * 3 * per10 - (over70Ms / 60_000.0) * 2 * per10
+        return p.toInt().coerceIn(0, 100)
+    }
+}
+
+/** Something that happened (arrived, left, SOS...). */
+data class FamilyEvent(val id: String, val type: String, val uid: String, val name: String, val text: String, val lat: Double?, val lon: Double?, val timeMs: Long)
+
 /**
- * Firebase: each phone signs in anonymously; a family is a document with a members sub-collection.
+ * Firebase: each phone signs in anonymously; a family is a document with members, places, events, trips and history.
  * Joining needs the 6-character family code. Security rules make sure only members can see each other.
  */
 object Cloud {
@@ -60,8 +110,9 @@ object Cloud {
     suspend fun signIn(): String = auth.currentUser?.uid ?: auth.signInAnonymously().await().user!!.uid
 
     private const val CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
     private fun newCode() = (1..6).map { CODE_CHARS.random() }.joinToString("")
+
+    private fun fam(ctx: Context) = db.collection("families").document(Store(ctx).familyId)
 
     suspend fun createFamily(ctx: Context, familyName: String, myName: String) {
         val uid = signIn()
@@ -75,7 +126,7 @@ object Cloud {
         }
         db.collection("codes").document(code).set(mapOf("family" to fam.id)).await()
         fam.update("code", code).await()
-        Store(ctx).apply { familyId = fam.id; this.familyName = familyName; this.code = code; name = myName; sharing = true }
+        Store(ctx).apply { familyId = fam.id; this.familyName = familyName; this.code = code; name = myName; owner = uid; sharing = true }
     }
 
     /** Returns null when joined, or a message explaining what went wrong. */
@@ -85,22 +136,25 @@ object Cloud {
         val c = db.collection("codes").document(code).get().await()
         val fid = c.getString("family") ?: return "That code wasn't found. Check it with the person who invited you."
         val fam = db.collection("families").document(fid)
-        fam.collection("members").document(uid).set(memberBase(ctx, myName)).await()
-        val fname = fam.get().await().getString("name") ?: "Family"
-        Store(ctx).apply { familyId = fid; familyName = fname; this.code = code; name = myName; sharing = true }
+        try { fam.collection("members").document(uid).set(memberBase(ctx, myName)).await() }
+        catch (e: Exception) { return "You can't join this family (the owner may have removed you)." }
+        val f = fam.get().await()
+        Store(ctx).apply { familyId = fid; familyName = f.getString("name") ?: "Family"; owner = f.getString("owner") ?: ""; this.code = code; name = myName; sharing = true }
         return null
     }
 
     suspend fun leaveFamily(ctx: Context) {
         val s = Store(ctx)
         val uid = myUid
-        if (s.inFamily && uid != null) runCatching { db.collection("families").document(s.familyId).collection("members").document(uid).delete().await() }
+        if (s.inFamily && uid != null) runCatching { fam(ctx).collection("members").document(uid).delete().await() }
         s.leaveFamily()
     }
 
-    private fun memberBase(ctx: Context, name: String) = mapOf(
-        "name" to name, "paused" to false, "joined" to FieldValue.serverTimestamp(), "battery" to battery(ctx).first
-    )
+    private fun memberBase(ctx: Context, name: String): Map<String, Any?> {
+        val s = Store(ctx)
+        return mapOf("name" to name, "paused" to false, "joined" to FieldValue.serverTimestamp(), "battery" to battery(ctx).first,
+            "colour" to s.colour, "emoji" to s.emoji)
+    }
 
     fun battery(ctx: Context): Pair<Int?, Boolean> {
         val i: Intent? = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -112,14 +166,17 @@ object Cloud {
     }
 
     /** Sends my position (Firestore queues it if there's no signal and sends it later). */
-    fun upload(ctx: Context, loc: Location?, paused: Boolean = false) {
+    fun upload(ctx: Context, loc: Location?, paused: Boolean = false, driving: Boolean = false) {
         val s = Store(ctx)
         val uid = myUid ?: return
         if (!s.inFamily) return
         val (batt, charging) = battery(ctx)
         val data = HashMap<String, Any?>()
         data["name"] = s.name
+        data["colour"] = s.colour
+        data["emoji"] = s.emoji
         data["paused"] = paused
+        data["driving"] = driving && !paused
         data["battery"] = batt
         data["charging"] = charging
         data["updated"] = FieldValue.serverTimestamp()
@@ -129,21 +186,51 @@ object Cloud {
             data["acc"] = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null
             data["speed"] = if (loc.hasSpeed()) loc.speed.toDouble() else null
         }
-        db.collection("families").document(s.familyId).collection("members").document(uid).set(data, SetOptions.merge())
+        fam(ctx).collection("members").document(uid).set(data, SetOptions.merge())
+    }
+
+    // ---------- Profile & family settings ----------
+
+    fun updateProfile(ctx: Context, name: String, colour: Long, emoji: String) {
+        val s = Store(ctx); s.name = name; s.colour = colour; s.emoji = emoji
+        val uid = myUid ?: return
+        if (s.inFamily) fam(ctx).collection("members").document(uid).set(mapOf("name" to name, "colour" to colour, "emoji" to emoji), SetOptions.merge())
+    }
+
+    suspend fun renameFamily(ctx: Context, name: String) {
+        fam(ctx).update("name", name).await(); Store(ctx).familyName = name
+    }
+
+    suspend fun removeMember(ctx: Context, uid: String) {
+        fam(ctx).collection("removed").document(uid).set(mapOf("at" to FieldValue.serverTimestamp())).await()
+        fam(ctx).collection("members").document(uid).delete().await()
+    }
+
+    /** Family name / owner / code changes. */
+    fun listenFamily(ctx: Context, onChange: () -> Unit): ListenerRegistration? {
+        val s = Store(ctx); if (!s.inFamily) return null
+        return fam(ctx).addSnapshotListener { d, _ ->
+            if (d == null || !d.exists()) return@addSnapshotListener
+            d.getString("name")?.let { s.familyName = it }
+            d.getString("owner")?.let { s.owner = it }
+            d.getString("code")?.let { s.code = it }
+            onChange()
+        }
+    }
+
+    /** Calls back if the owner removes me from the family. */
+    fun listenRemoved(ctx: Context, onRemoved: () -> Unit): ListenerRegistration? {
+        val s = Store(ctx); val uid = myUid ?: return null; if (!s.inFamily) return null
+        return fam(ctx).collection("removed").document(uid).addSnapshotListener { d, _ -> if (d != null && d.exists()) onRemoved() }
     }
 
     /** Live updates of everyone in the family. */
     fun listen(ctx: Context, onChange: (List<Member>) -> Unit, onError: (String) -> Unit): ListenerRegistration? {
         val s = Store(ctx)
         if (!s.inFamily) return null
-        return db.collection("families").document(s.familyId).collection("members").addSnapshotListener { snap, err ->
+        return fam(ctx).collection("members").addSnapshotListener { snap, err ->
             if (err != null) { onError(err.message ?: "Couldn't load the family"); return@addSnapshotListener }
-            val list = snap?.documents?.map { d ->
-                val ts = d.getTimestamp("updated")?.toDate()?.time ?: d.getLong("clientTime") ?: 0L
-                Member(d.id, d.getString("name") ?: "?", d.getDouble("lat"), d.getDouble("lon"),
-                    d.getDouble("acc")?.toFloat(), d.getDouble("speed")?.toFloat(), d.getLong("battery")?.toInt(),
-                    d.getBoolean("charging") ?: false, ts, d.getBoolean("paused") ?: false)
-            }.orEmpty()
+            val list = snap?.documents?.map { Member.fromDoc(it) }.orEmpty()
             s.membersJson = Member.listToJson(list)
             onChange(list)
         }
@@ -154,16 +241,120 @@ object Cloud {
         val s = Store(ctx)
         if (!s.inFamily || myUid == null) return null
         return try {
-            val snap = com.google.android.gms.tasks.Tasks.await(
-                db.collection("families").document(s.familyId).collection("members").get(), timeoutS, java.util.concurrent.TimeUnit.SECONDS)
-            val list = snap.documents.map { d ->
-                val ts = d.getTimestamp("updated")?.toDate()?.time ?: d.getLong("clientTime") ?: 0L
-                Member(d.id, d.getString("name") ?: "?", d.getDouble("lat"), d.getDouble("lon"),
-                    d.getDouble("acc")?.toFloat(), d.getDouble("speed")?.toFloat(), d.getLong("battery")?.toInt(),
-                    d.getBoolean("charging") ?: false, ts, d.getBoolean("paused") ?: false)
-            }
+            val snap = com.google.android.gms.tasks.Tasks.await(fam(ctx).collection("members").get(), timeoutS, java.util.concurrent.TimeUnit.SECONDS)
+            val list = snap.documents.map { Member.fromDoc(it) }
             s.membersJson = Member.listToJson(list)
             list
         } catch (_: Exception) { null }
+    }
+
+    // ---------- Places ----------
+
+    fun listenPlaces(ctx: Context, onChange: (List<Place>) -> Unit): ListenerRegistration? {
+        val s = Store(ctx); if (!s.inFamily) return null
+        return fam(ctx).collection("places").addSnapshotListener { snap, _ ->
+            val list = snap?.documents?.map { Place.fromDoc(it) }?.sortedBy { it.name.lowercase() } ?: return@addSnapshotListener
+            s.placesJson = Place.listToJson(list)
+            onChange(list)
+        }
+    }
+
+    fun savePlace(ctx: Context, p: Place) {
+        val col = fam(ctx).collection("places")
+        val doc = if (p.id.isBlank()) col.document() else col.document(p.id)
+        doc.set(mapOf("name" to p.name, "lat" to p.lat, "lon" to p.lon, "radius" to p.radiusM, "alerts" to p.alerts, "by" to myUid))
+    }
+
+    fun deletePlace(ctx: Context, id: String) { fam(ctx).collection("places").document(id).delete() }
+
+    // ---------- Events (alerts to the family) ----------
+
+    fun sendEvent(ctx: Context, type: String, text: String, loc: Location? = null, extra: Map<String, Any?> = emptyMap()) {
+        val s = Store(ctx); val uid = myUid ?: return; if (!s.inFamily) return
+        val data = HashMap<String, Any?>(extra)
+        data["type"] = type; data["uid"] = uid; data["name"] = s.name; data["text"] = text
+        data["clientTime"] = System.currentTimeMillis(); data["time"] = FieldValue.serverTimestamp()
+        if (loc != null) { data["lat"] = loc.latitude; data["lon"] = loc.longitude }
+        fam(ctx).collection("events").add(data)
+    }
+
+    fun listenEvents(ctx: Context, sinceMs: Long, onNew: (FamilyEvent) -> Unit): ListenerRegistration? {
+        val s = Store(ctx); if (!s.inFamily) return null
+        return fam(ctx).collection("events").whereGreaterThan("clientTime", sinceMs).addSnapshotListener { snap, _ ->
+            snap?.documentChanges?.forEach { ch ->
+                if (ch.type != DocumentChange.Type.ADDED) return@forEach
+                val d = ch.document
+                onNew(FamilyEvent(d.id, d.getString("type") ?: "", d.getString("uid") ?: "", d.getString("name") ?: "", d.getString("text") ?: "",
+                    d.getDouble("lat"), d.getDouble("lon"), d.getLong("clientTime") ?: 0L))
+            }
+        }
+    }
+
+    suspend fun recentEvents(ctx: Context, days: Int = 3): List<FamilyEvent> {
+        val since = System.currentTimeMillis() - days * 86_400_000L
+        val snap = fam(ctx).collection("events").whereGreaterThan("clientTime", since).get().await()
+        return snap.documents.map { d ->
+            FamilyEvent(d.id, d.getString("type") ?: "", d.getString("uid") ?: "", d.getString("name") ?: "", d.getString("text") ?: "",
+                d.getDouble("lat"), d.getDouble("lon"), d.getLong("clientTime") ?: 0L)
+        }.sortedByDescending { it.timeMs }
+    }
+
+    // ---------- Drives ----------
+
+    fun saveTrip(ctx: Context, t: Trip) {
+        val s = Store(ctx); val uid = myUid ?: return; if (!s.inFamily) return
+        val pts = t.path.map { mapOf("a" to it[0], "o" to it[1]) }
+        fam(ctx).collection("trips").add(mapOf("uid" to uid, "start" to t.startMs, "end" to t.endMs, "dist" to t.distanceM, "max" to t.maxMps.toDouble(),
+            "hard" to t.hardBrakes, "rapid" to t.rapidAccel, "over70" to t.over70Ms, "from" to t.fromName, "to" to t.toName, "path" to pts))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun loadTrips(ctx: Context, uid: String): List<Trip> {
+        val snap = fam(ctx).collection("trips").whereEqualTo("uid", uid).get().await()
+        val cutoff = System.currentTimeMillis() - 30 * 86_400_000L
+        return snap.documents.mapNotNull { d ->
+            val start = d.getLong("start") ?: return@mapNotNull null
+            if (start < cutoff) return@mapNotNull null
+            val path = (d.get("path") as? List<Map<String, Any?>>).orEmpty().mapNotNull { m ->
+                val a = (m["a"] as? Number)?.toDouble(); val o = (m["o"] as? Number)?.toDouble(); if (a != null && o != null) doubleArrayOf(a, o) else null }
+            Trip(d.id, uid, start, d.getLong("end") ?: start, d.getDouble("dist") ?: 0.0, (d.getDouble("max") ?: 0.0).toFloat(),
+                (d.getLong("hard") ?: 0).toInt(), (d.getLong("rapid") ?: 0).toInt(), d.getLong("over70") ?: 0L,
+                d.getString("from") ?: "", d.getString("to") ?: "", path)
+        }.sortedByDescending { it.startMs }
+    }
+
+    // ---------- Location history (30 days) ----------
+
+    private val dayFmt get() = SimpleDateFormat("yyyyMMdd", Locale.UK)
+    fun dayKey(ms: Long): String = dayFmt.format(Date(ms))
+
+    fun appendHistory(ctx: Context, l: Location) {
+        val s = Store(ctx); val uid = myUid ?: return; if (!s.inFamily) return
+        val day = dayKey(System.currentTimeMillis())
+        fam(ctx).collection("history").document("${uid}_$day").set(mapOf("uid" to uid, "day" to day,
+            "pts" to FieldValue.arrayUnion(mapOf("t" to System.currentTimeMillis(), "a" to l.latitude, "o" to l.longitude))), SetOptions.merge())
+    }
+
+    /** Points for one person on one day: (time, lat, lon). */
+    @Suppress("UNCHECKED_CAST")
+    suspend fun loadHistory(ctx: Context, uid: String, dayMs: Long): List<Triple<Long, Double, Double>> {
+        val d = fam(ctx).collection("history").document("${uid}_${dayKey(dayMs)}").get().await()
+        return (d.get("pts") as? List<Map<String, Any?>>).orEmpty().mapNotNull { m ->
+            val t = (m["t"] as? Number)?.toLong(); val a = (m["a"] as? Number)?.toDouble(); val o = (m["o"] as? Number)?.toDouble()
+            if (t != null && a != null && o != null) Triple(t, a, o) else null
+        }.sortedBy { it.first }
+    }
+
+    /** Once a day: delete my own history/trips older than 30 days and events older than 7. */
+    suspend fun prune(ctx: Context) {
+        val s = Store(ctx); val uid = myUid ?: return; if (!s.inFamily) return
+        if (System.currentTimeMillis() - s.lastPrune < 86_400_000L) return
+        s.lastPrune = System.currentTimeMillis()
+        val cutDay = dayKey(System.currentTimeMillis() - 30 * 86_400_000L)
+        val cutMs = System.currentTimeMillis() - 30 * 86_400_000L
+        runCatching { fam(ctx).collection("history").whereEqualTo("uid", uid).get().await().documents.forEach { if ((it.getString("day") ?: "") < cutDay) it.reference.delete() } }
+        runCatching { fam(ctx).collection("trips").whereEqualTo("uid", uid).get().await().documents.forEach { if ((it.getLong("start") ?: 0) < cutMs) it.reference.delete() } }
+        runCatching { fam(ctx).collection("events").whereEqualTo("uid", uid).get().await().documents.forEach {
+            if ((it.getLong("clientTime") ?: 0) < System.currentTimeMillis() - 7 * 86_400_000L) it.reference.delete() } }
     }
 }
