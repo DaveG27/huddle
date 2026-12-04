@@ -1,0 +1,32 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isMember(fid) {
+      return signedIn() && exists(/databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid));
+    }
+
+    // Family codes: you can look up one code you were given, but never list them all
+    match /codes/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn()
+        && get(/databases/$(database)/documents/families/$(request.resource.data.family)).data.owner == request.auth.uid;
+    }
+
+    match /families/{fid} {
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
+      allow get: if isMember(fid) || (signedIn() && resource.data.owner == request.auth.uid);
+      allow update: if signedIn() && resource.data.owner == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['code', 'name']);
+
+      // Locations: only people in the family can see them; you can only write your own
+      match /members/{uid} {
+        allow read: if isMember(fid);
+        allow create, update: if signedIn() && request.auth.uid == uid;
+        allow delete: if signedIn() && (request.auth.uid == uid
+          || get(/databases/$(database)/documents/families/$(fid)).data.owner == request.auth.uid);
+      }
+    }
+  }
+}

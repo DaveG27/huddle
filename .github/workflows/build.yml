@@ -1,0 +1,59 @@
+name: Build Huddle APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      # The signing key lives in a secret, never in this public repo.
+      # Same key every build, so updates install over the top.
+      - name: Signing key
+        env:
+          KS: ${{ secrets.HUDDLE_KEYSTORE }}
+        run: |
+          if [ -n "$KS" ]; then echo "$KS" | base64 -d > huddle.keystore; else echo "::warning::HUDDLE_KEYSTORE secret missing - APK will not be signed for updates"; fi
+
+      - name: Check Firebase file
+        run: |
+          if [ ! -f app/google-services.json ]; then echo "::error::app/google-services.json is missing - download it from Firebase and add it"; exit 1; fi
+
+      - name: Build APK
+        env:
+          HUDDLE_KEY_PASS: ${{ secrets.HUDDLE_KEY_PASS }}
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/Huddle.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Huddle-apk
+          path: out/Huddle.apk
+
+      - name: Publish release (in-app updates + invite link)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Huddle 1.0.${{ github.run_number }}
+          body: ${{ github.event.head_commit.message }}
+          files: out/Huddle.apk
+          make_latest: true
