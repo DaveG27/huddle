@@ -13,14 +13,14 @@ import java.security.MessageDigest
 /**
  * Shares the family's latest positions with Zipvia only (checked by package AND signing key),
  * so Zipvia can show them on its map and answer "where is ..." / "take me to ...".
- * content://com.daveg27.huddle.family/members  (add ?fresh=1 to fetch the very latest first)
+ * content://com.daveg27.huddle.family/members  (?fresh=1 fetches the very latest first; ?describe=1 adds "where": saved place or street)
  */
 class FamilyShare : ContentProvider() {
 
     companion object {
         private const val ZIPVIA_PACKAGE = "com.daveg.apex"
         private const val ZIPVIA_CERT = "69222A21D53D68BFA8DBC26879C470E947DFA9B503D0FA9761B094120473D730"
-        val COLUMNS = arrayOf("uid", "name", "lat", "lon", "accuracy_m", "speed_mps", "battery_pct", "charging", "updated_ms", "paused", "is_me")
+        val COLUMNS = arrayOf("uid", "name", "lat", "lon", "accuracy_m", "speed_mps", "battery_pct", "charging", "updated_ms", "paused", "is_me", "colour", "emoji", "driving", "where")
     }
 
     override fun onCreate() = true
@@ -50,9 +50,14 @@ class FamilyShare : ContentProvider() {
         if (!s.inFamily) return out
         val list = (if (uri.getQueryParameter("fresh") == "1") Cloud.fetchBlocking(ctx) else null) ?: Member.listFromJson(s.membersJson)
         val me = Cloud.myUid
+        val describe = uri.getQueryParameter("describe") == "1"
         for (m in list) {
-            out.addRow(arrayOf<Any?>(m.uid, m.name, if (m.paused) null else m.lat, if (m.paused) null else m.lon, m.accuracyM, m.speedMps,
-                m.battery, if (m.charging) 1 else 0, m.updatedMs, if (m.paused) 1 else 0, if (m.uid == me) 1 else 0))
+            val lat = if (m.paused) null else m.lat
+            val lon = if (m.paused) null else m.lon
+            val where = if (describe && lat != null && lon != null && m.uid != me) Geo.describe(ctx, lat, lon) else null
+            out.addRow(arrayOf<Any?>(m.uid, m.name, lat, lon, m.accuracyM, m.speedMps,
+                m.battery, if (m.charging) 1 else 0, m.updatedMs, if (m.paused) 1 else 0, if (m.uid == me) 1 else 0,
+                m.colour, m.emoji, if (m.driving) 1 else 0, where))
         }
         return out
     }
