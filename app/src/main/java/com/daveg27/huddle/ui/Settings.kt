@@ -143,7 +143,7 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
         }
 
         Section("Safety") {
-            ToggleRow("Crash detection", "If a big impact is followed by the car stopping, you get 60 seconds to say you're OK before the family is alerted", crash) {
+            ToggleRow("Crash detection", "If a hard impact at 25 mph+ is followed by the car stopping within seconds, you get 60 seconds to say you're OK before the family is alerted. Dropped phones are ignored.", crash) {
                 crash = it; store.crashDetection = it
             }
             OutlinedButton({ LocationService.send(ctx, LocationService.ACTION_TEST_CRASH) }, enabled = crash) { Text("Test the crash screen (doesn't alert anyone)") }

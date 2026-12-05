@@ -49,6 +49,7 @@ class LocationService : Service(), SensorEventListener {
         const val ACTION_CRASH_OK = "crash_ok"
         const val ACTION_CRASH_HELP = "crash_help"
         const val ACTION_TEST_CRASH = "crash_test"
+        const val ACTION_FALSE_ALARM = "crash_false"
         @Volatile var running = false
         /** When the crash countdown ends (0 = none). Read by the crash screen. */
         @Volatile var crashDeadline = 0L
@@ -113,6 +114,11 @@ class LocationService : Service(), SensorEventListener {
             ACTION_CRASH_OK -> { cancelCrash(); if (!running) stopSelf(); return if (running) START_STICKY else START_NOT_STICKY }
             ACTION_CRASH_HELP -> { sendCrash(); if (!running) stopSelf(); return if (running) START_STICKY else START_NOT_STICKY }
             ACTION_TEST_CRASH -> { if (running) crashSuspected(test = true); return START_STICKY }
+            ACTION_FALSE_ALARM -> {
+                Cloud.sendEvent(this, "ok", "${store.name} is OK - the crash alert was a false alarm")
+                getSystemService(NotificationManager::class.java).cancel(CRASH_NOTE + 1)
+                if (!running) stopSelf(); return if (running) START_STICKY else START_NOT_STICKY
+            }
         }
         if (!store.inFamily || !store.sharing || !hasLocation(this)) { stopSelf(); return START_NOT_STICKY }
         try {
@@ -342,13 +348,24 @@ class LocationService : Service(), SensorEventListener {
         sensorOn = false
     }
 
+    private var freeFallAt = 0L
+    private var hardSamples = 0
+    private var hardStart = 0L
+
     override fun onSensorChanged(e: SensorEvent) {
         val g = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
         val now = System.currentTimeMillis()
-        // Over ~4g while driving at 20 mph+: a possible impact. Confirmed only if the car then stops.
-        if (g > 40f && now - impactAt > 30_000L) {
+        // A dropped phone falls first (near 0g) before it hits something: remember that, so drops are ignored
+        if (g < 3f) freeFallAt = now
+        // Several readings over ~3g within a fifth of a second, peaking over ~5g, while driving at 25 mph+,
+        // and not straight after a fall: a possible impact. It's only treated as a crash if the car then stops quickly.
+        if (g > 30f) {
+            if (now - hardStart > 200L) { hardStart = now; hardSamples = 0 }
+            hardSamples++
+        }
+        if (g > 50f && hardSamples >= 3 && now - freeFallAt > 1000L && now - impactAt > 30_000L) {
             val v = lastFix?.let { if (it.hasSpeed()) it.speed else 0f } ?: 0f
-            if (v > 9f) { impactAt = now; speedBeforeImpact = v }
+            if (v > 11f) { impactAt = now; speedBeforeImpact = v }
         }
     }
 
@@ -357,8 +374,9 @@ class LocationService : Service(), SensorEventListener {
     private fun crashCheck(spd: Float) {
         if (impactAt == 0L) return
         val since = System.currentTimeMillis() - impactAt
-        if (since > 30_000L) { impactAt = 0L; return }
-        if (spd < 2f && speedBeforeImpact > 9f) { impactAt = 0L; crashSuspected(test = false) }
+        // A crash stops the car within seconds; slowing for lights or a junction takes longer
+        if (since > 12_000L) { impactAt = 0L; return }
+        if (spd < 2f && speedBeforeImpact > 11f) { impactAt = 0L; crashSuspected(test = false) }
     }
 
     private val crashTimeout = Runnable { sendCrash() }
@@ -403,6 +421,14 @@ class LocationService : Service(), SensorEventListener {
             val where = l?.let { " near " + Geo.describe(ctx, it.latitude, it.longitude) } ?: ""
             Cloud.sendEvent(ctx, "crash", "Possible crash: ${store.name} may need help$where", l)
         }.start()
+        // Let them tell the family it was a false alarm
+        val ok = PendingIntent.getService(this, 6, Intent(this, LocationService::class.java).setAction(ACTION_FALSE_ALARM), PendingIntent.FLAG_IMMUTABLE)
+        val n = NotificationCompat.Builder(this, ALERTS).setSmallIcon(R.drawable.ic_notify)
+            .setContentTitle("Your family has been told you may have crashed")
+            .setContentText("If you're OK, tap below to let them know")
+            .setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true)
+            .addAction(0, "I'm OK - false alarm", ok).build()
+        try { getSystemService(NotificationManager::class.java).notify(CRASH_NOTE + 1, n) } catch (_: Exception) { }
     }
 
     // ---------- Expected arrivals ("Sarah at School by 9:00") ----------
@@ -492,6 +518,7 @@ class LocationService : Service(), SensorEventListener {
             "trip" -> "${e.name}'s trip"
             "dying" -> "Phone about to die"
             "msg" -> e.name
+            "ok" -> "✅ ${e.name} is OK"
             else -> e.name
         }
         val open = PendingIntent.getActivity(this, e.id.hashCode(),
