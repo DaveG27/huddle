@@ -86,6 +86,7 @@ private fun GMap(
     val mapView = rememberMapView()
     var gmap by remember { mutableStateOf<GoogleMap?>(null) }
     val camTick = remember { mutableStateOf(0) }
+    val idleTick = remember { mutableStateOf(0) }
 
     LaunchedEffect(mapView) {
         mapView.getMapAsync { m ->
@@ -93,7 +94,7 @@ private fun GMap(
             m.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(54.0, -2.5), 5.5f))
             m.setOnMarkerClickListener { mk -> (mk.tag as? String)?.let { onPinNow(it) }; true }
             m.setOnCameraMoveListener { camTick.value++ }
-            m.setOnCameraIdleListener { camTick.value++ }
+            m.setOnCameraIdleListener { camTick.value++; idleTick.value++ }
             gmap = m
         }
     }
@@ -101,6 +102,8 @@ private fun GMap(
     Box(modifier) {
         AndroidView(factory = { mapView }, modifier = Modifier.matchParentSize(), update = { _ ->
             val m = gmap ?: return@AndroidView
+            idleTick.value.hashCode()   // re-spread overlapping pins whenever the map settles
+            val spread = spreadPins(pins, m, mapView, ctx.resources.displayMetrics.density)
             m.clear()
             for (z in zones) m.addCircle(CircleOptions().center(LatLng(z.lat, z.lon)).radius(z.radiusM.toDouble())
                 .fillColor(0x226D4AFF).strokeColor(0x996D4AFF.toInt()).strokeWidth(4f))
@@ -109,9 +112,10 @@ private fun GMap(
             val pts = mutableListOf<LatLng>()
             for (p in pins.sortedBy { it.big }) {
                 val ll = LatLng(p.lat, p.lon); pts += ll
+                val shownAt = spread[p.key] ?: ll
                 val icon = pinIcon(ctx, p)
                 val (ax, ay) = anchorFor(ctx, p, icon)
-                m.addMarker(MarkerOptions().position(ll).icon(BitmapDescriptorFactory.fromBitmap(icon.bitmap))
+                m.addMarker(MarkerOptions().position(shownAt).icon(BitmapDescriptorFactory.fromBitmap(icon.bitmap))
                     .anchor(ax, ay).zIndex(if (p.big) 2f else 1f))?.tag = p.key
             }
             pts += line.map { LatLng(it.latitude, it.longitude) }
@@ -141,6 +145,33 @@ private fun GMap(
         val m = gmap
         if (edgePins && m != null) EdgeLayer(m, mapView, pins, bottomPadPx, camTick) { onPinNow(it) }
     }
+}
+
+/**
+ * People standing in the same spot would hide each other: fan them out in a small circle on screen
+ * (worked out at the current zoom, so they come back together as you zoom in far enough to separate).
+ */
+private fun spreadPins(pins: List<Pin>, m: GoogleMap, mapView: MapView, density: Float): Map<String, LatLng> {
+    if (pins.size < 2 || mapView.width == 0) return emptyMap()
+    val proj = runCatching { m.projection }.getOrNull() ?: return emptyMap()
+    val pts = pins.mapNotNull { p -> runCatching { p to proj.toScreenLocation(LatLng(p.lat, p.lon)) }.getOrNull() }
+    val near = 46 * density
+    val done = mutableSetOf<String>()
+    val out = mutableMapOf<String, LatLng>()
+    for ((p, sp) in pts) {
+        if (p.key in done) continue
+        val group = pts.filter { (q, qp) -> q.key !in done && Math.hypot((qp.x - sp.x).toDouble(), (qp.y - sp.y).toDouble()) < near }
+        if (group.size < 2) { done += p.key; continue }
+        val cx = group.map { it.second.x }.average(); val cy = group.map { it.second.y }.average()
+        val r = 30 * density * maxOf(1f, group.size / 4f)
+        group.sortedBy { it.first.key }.forEachIndexed { i, (q, _) ->
+            val a = -Math.PI / 2 + 2 * Math.PI * i / group.size
+            val x = (cx + r * Math.cos(a)).roundToInt(); val y = (cy + r * Math.sin(a)).roundToInt()
+            runCatching { out[q.key] = proj.fromScreenLocation(Point(x, y)) }
+            done += q.key
+        }
+    }
+    return out
 }
 
 /** Separate so camera moves only redraw the edge photos, not the whole map. */
