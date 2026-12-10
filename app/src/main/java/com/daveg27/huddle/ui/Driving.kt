@@ -91,7 +91,7 @@ fun DrivingTab(st: HomeState) {
         AlertDialog(onDismissRequest = { open = null }, title = { Text("${t.fromName} → ${t.toName}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (t.path.size >= 2) OsmMap(emptyList(), Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(12.dp)),
+                    if (t.path.size >= 2) HuddleMap(emptyList(), Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(12.dp)),
                         line = t.path.map { GeoPoint(it[0], it[1]) }, fitKey = t.id)
                     Text("%.1f miles in %d min · top speed %d mph".format(t.miles, t.minutes, t.maxMph))
                     Text("Hard braking: ${t.hardBrakes} · Rapid acceleration: ${t.rapidAccel}")

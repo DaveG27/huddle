@@ -392,13 +392,14 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                     Pin(it.uid, it.lat!!, it.lon!!, it.label(), it.colourValue(), it.stale, it.photo,
                         if (showCap) it.caption() else null, it.badge(), big = isSel)
                 }
-            OsmMap(pins, Modifier.fillMaxSize(),
+            HuddleMap(pins, Modifier.fillMaxSize(),
                 line = history.map { GeoPoint(it.second, it.third) },
                 zones = st.places.map { Zone(it.lat, it.lon, it.radiusM, it.name) },
                 fitKey = fitKey + (if (pins.isEmpty()) 0 else 1000),
                 focus = sel?.let { m -> if (m.lat != null && m.lon != null && historyDay == null) GeoPoint(m.lat, m.lon) else null },
                 focusKey = if (sel != null && historyDay == null) "${sel.uid}-$focusKey" else null,
                 bottomPadPx = if (hidden) 0 else peekPx,
+                edgePins = true,
                 onPin = { selected = it; focusKey++ })
 
             // top: alerts

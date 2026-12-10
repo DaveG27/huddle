@@ -41,6 +41,8 @@ class Store(ctx: Context) {
     var insidePlaces: Set<String> get() = p.getStringSet("inside", emptySet()) ?: emptySet(); set(v) = p.edit().putStringSet("inside", v).apply()
     var knownPlaces: Set<String> get() = p.getStringSet("known", emptySet()) ?: emptySet(); set(v) = p.edit().putStringSet("known", v).apply()
     var lowBattSent: Boolean get() = bool("lowb", false); set(v) = put("lowb", v)
+    /** Google Maps (true) or the free OpenStreetMap (false) for the family map. */
+    var googleMap: Boolean get() = bool("gmap", true); set(v) = put("gmap", v)
     var lastPrune: Long get() = p.getLong("prune", 0L); set(v) = p.edit().putLong("prune", v).apply()
 
     var tripAlerts: Boolean get() = bool("a_trip", true); set(v) = put("a_trip", v)

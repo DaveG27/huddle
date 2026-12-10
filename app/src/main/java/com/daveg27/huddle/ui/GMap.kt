@@ -1,0 +1,202 @@
+package com.daveg27.huddle.ui
+
+import android.graphics.Point
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.daveg27.huddle.Store
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.GoogleMap
+import com.google.android.gms.maps.MapView
+import com.google.android.gms.maps.MapsInitializer
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
+import com.google.android.gms.maps.model.CircleOptions
+import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.LatLngBounds
+import com.google.android.gms.maps.model.MapStyleOptions
+import com.google.android.gms.maps.model.MarkerOptions
+import com.google.android.gms.maps.model.PolylineOptions
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.osmdroid.util.GeoPoint
+import kotlin.math.roundToInt
+
+/** Google Maps or OpenStreetMap, switchable in Settings. */
+object HuddleMapPref { val value = MutableStateFlow<Boolean?>(null) }
+
+/** The family map: Google Maps by default, OpenStreetMap if turned off in Settings. Same options as [OsmMap]. */
+@Composable
+fun HuddleMap(
+    pins: List<Pin>,
+    modifier: Modifier = Modifier,
+    line: List<GeoPoint> = emptyList(),
+    zones: List<Zone> = emptyList(),
+    fitKey: Any? = null,
+    focus: GeoPoint? = null,
+    focusKey: Any? = null,
+    bottomPadPx: Int = 0,
+    edgePins: Boolean = false,
+    onPin: (String) -> Unit = {}
+) {
+    val ctx = LocalContext.current
+    val pref by HuddleMapPref.value.collectAsState()
+    val google = pref ?: Store(ctx).googleMap
+    if (google) GMap(pins, modifier, line, zones, fitKey, focus, focusKey, bottomPadPx, edgePins, onPin)
+    else OsmMap(pins, modifier, line, zones, fitKey, focus, focusKey, bottomPadPx, onPin)
+}
+
+// Life360-style: no shop/business clutter, no transit icons
+private const val CLEAN_STYLE = """[
+ {"featureType":"poi","elementType":"labels","stylers":[{"visibility":"off"}]},
+ {"featureType":"poi.business","stylers":[{"visibility":"off"}]},
+ {"featureType":"transit","elementType":"labels.icon","stylers":[{"visibility":"off"}]}
+]"""
+
+@Composable
+private fun GMap(
+    pins: List<Pin>, modifier: Modifier, line: List<GeoPoint>, zones: List<Zone>, fitKey: Any?,
+    focus: GeoPoint?, focusKey: Any?, bottomPadPx: Int, edgePins: Boolean, onPin: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    val memo = remember { MapMemo() }
+    val onPinNow by rememberUpdatedState(onPin)
+    val mapView = remember { MapsInitializer.initialize(ctx); MapView(ctx).apply { onCreate(null) } }
+    var gmap by remember { mutableStateOf<GoogleMap?>(null) }
+    val camTick = remember { mutableStateOf(0) }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(obs)
+        onDispose {
+            lifecycle.removeObserver(obs)
+            val s = lifecycle.currentState
+            if (s.isAtLeast(Lifecycle.State.RESUMED)) mapView.onPause()
+            if (s.isAtLeast(Lifecycle.State.STARTED)) mapView.onStop()
+            mapView.onDestroy()
+        }
+    }
+    LaunchedEffect(mapView) {
+        mapView.getMapAsync { m ->
+            runCatching { m.setMapStyle(MapStyleOptions(CLEAN_STYLE)) }
+            m.uiSettings.apply {
+                isMapToolbarEnabled = false; isZoomControlsEnabled = false; isCompassEnabled = false
+                isMyLocationButtonEnabled = false; isRotateGesturesEnabled = false; isTiltGesturesEnabled = false
+            }
+            m.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(54.0, -2.5), 5.5f))
+            m.setOnMarkerClickListener { mk -> (mk.tag as? String)?.let { onPinNow(it) }; true }
+            m.setOnCameraMoveListener { camTick.value++ }
+            m.setOnCameraIdleListener { camTick.value++ }
+            gmap = m
+        }
+    }
+
+    Box(modifier) {
+        AndroidView(factory = { mapView }, modifier = Modifier.matchParentSize(), update = { _ ->
+            val m = gmap ?: return@AndroidView
+            m.clear()
+            for (z in zones) m.addCircle(CircleOptions().center(LatLng(z.lat, z.lon)).radius(z.radiusM.toDouble())
+                .fillColor(0x226D4AFF).strokeColor(0x996D4AFF.toInt()).strokeWidth(4f))
+            if (line.size >= 2) m.addPolyline(PolylineOptions().addAll(line.map { LatLng(it.latitude, it.longitude) })
+                .color(0xFF6D4AFF.toInt()).width(12f))
+            val pts = mutableListOf<LatLng>()
+            for (p in pins.sortedBy { it.big }) {
+                val ll = LatLng(p.lat, p.lon); pts += ll
+                val icon = pinIcon(ctx, p)
+                val (ax, ay) = anchorFor(ctx, p, icon)
+                m.addMarker(MarkerOptions().position(ll).icon(BitmapDescriptorFactory.fromBitmap(icon.bitmap))
+                    .anchor(ax, ay).zIndex(if (p.big) 2f else 1f))?.tag = p.key
+            }
+            pts += line.map { LatLng(it.latitude, it.longitude) }
+            // the sheet covers the bottom: keep the map's centre and fits in the part you can see
+            if (memo.offset != bottomPadPx) { memo.offset = bottomPadPx; m.setPadding(0, 0, 0, bottomPadPx) }
+            if (focus != null && focusKey != null && memo.focused != focusKey) {
+                memo.focused = focusKey; memo.fitted = fitKey
+                m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(focus.latitude, focus.longitude), 16f), 600, null)
+            } else if (memo.fitted != fitKey && pts.isNotEmpty()) {
+                memo.fitted = fitKey
+                lateinit var fit: () -> Unit
+                fit = fit@{
+                    if (mapView.width == 0 || mapView.height == 0) { mapView.postDelayed({ fit() }, 250); return@fit }
+                    runCatching {
+                        if (pts.size == 1) m.moveCamera(CameraUpdateFactory.newLatLngZoom(pts[0], 15f))
+                        else {
+                            val b = LatLngBounds.builder().apply { pts.forEach { include(it) } }.build()
+                            m.moveCamera(CameraUpdateFactory.newLatLngBounds(b, (90 * ctx.resources.displayMetrics.density).roundToInt()))
+                        }
+                    }
+                }
+                mapView.post { fit() }
+            }
+        })
+
+        // Life360-style: anyone off the screen sits as a small photo on the nearest edge; tap to fly there
+        val m = gmap
+        if (edgePins && m != null) EdgeLayer(m, mapView, pins, bottomPadPx, camTick) { onPinNow(it) }
+    }
+}
+
+/** Separate so camera moves only redraw the edge photos, not the whole map. */
+@Composable
+private fun EdgeLayer(m: GoogleMap, mapView: MapView, pins: List<Pin>, bottomPadPx: Int, camTick: State<Int>, onPin: (String) -> Unit) {
+    camTick.value.hashCode()
+    val d = LocalDensity.current.density
+    val w = mapView.width; val h = mapView.height - bottomPadPx
+    val size = 44; val margin = (8 * d).roundToInt(); val half = (size * d / 2).roundToInt()
+    if (w <= 0 || h <= 0) return
+    for (p in pins) {
+        val sp: Point = runCatching { m.projection.toScreenLocation(LatLng(p.lat, p.lon)) }.getOrNull() ?: continue
+        if (sp.x in 0..w && sp.y in 0..h) continue
+        val x = sp.x.coerceIn(margin + half, w - margin - half) - half
+        val y = sp.y.coerceIn(margin + half, h - margin - half) - half
+        key(p.key) {
+            EdgeAvatar(p, size, Modifier.offset { IntOffset(x, y) }) {
+                m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(p.lat, p.lon), 15f), 600, null)
+                onPin(p.key)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EdgeAvatar(p: Pin, sizeDp: Int, modifier: Modifier, onTap: () -> Unit) {
+    val bmp = remember(p.photo) { photoBitmap(p.photo)?.asImageBitmap() }
+    Surface(shape = CircleShape, color = Color.White, shadowElevation = 6.dp, modifier = modifier.size(sizeDp.dp).clickable { onTap() }) {
+        Box(Modifier.size(sizeDp.dp).clip(CircleShape).border(2.5.dp, Color.White, CircleShape)
+            .background(if (p.stale) Color(0xFFA0A6B0) else Color(p.colour)), contentAlignment = Alignment.Center) {
+            if (bmp != null) Image(bmp, null, Modifier.size(sizeDp.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+            else Text(p.label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = (sizeDp * 0.4f).sp)
+        }
+    }
+}

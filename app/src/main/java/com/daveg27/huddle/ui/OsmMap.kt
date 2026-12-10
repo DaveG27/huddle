@@ -78,7 +78,7 @@ fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
     val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12.5f * d; color = 0xFF6B7280.toInt() }
     val bold = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 15f * d; color = 0xFF15171C.toInt(); typeface = Typeface.DEFAULT_BOLD }
     val cap = p.caption
-    val bubW = if (cap == null) 0f else maxOf(small.apply { typeface = Typeface.DEFAULT_BOLD }.measureText(cap.first), bold.measureText(cap.second)) + 30 * d
+    val bubW = if (cap == null) 0f else maxOf(small.measureText(cap.first), bold.measureText(cap.second)) + 28 * d
     val bubH = 44 * d
     val gap = if (cap == null) 0f else 6 * d
 
@@ -88,19 +88,16 @@ fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
     val c = Canvas(bmp)
     val cx = pad + av / 2; val cy = pad + av / 2
 
-    // teardrop in their colour with a stronger shadow, white rim, coloured ring, white gap
-    val col = if (p.stale) 0xFFA0A6B0.toInt() else p.colour.toInt()
-    val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; setShadowLayer(4.5f * d, 0f, 2f * d, 0x66000000) }
-    val tipPath = Path().apply {
-        moveTo(cx - av * 0.24f, cy + av * 0.40f); lineTo(cx, cy + av / 2 + tip); lineTo(cx + av * 0.24f, cy + av * 0.40f); close()
+    // Life360-style: white teardrop with a soft shadow, photo inside
+    val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; setShadowLayer(4.5f * d, 0f, 2f * d, 0x55000000) }
+    val drop = Path().apply {
+        addCircle(cx, cy, av / 2, Path.Direction.CW)
+        moveTo(cx - av * 0.22f, cy + av * 0.42f); lineTo(cx, cy + av / 2 + tip); lineTo(cx + av * 0.22f, cy + av * 0.42f); close()
     }
-    c.drawPath(tipPath, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col; setShadowLayer(3f * d, 0f, 1.5f * d, 0x55000000) })
-    c.drawCircle(cx, cy, av / 2, white)
-    c.drawCircle(cx, cy, av / 2 - 2f * d, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col })
-    c.drawCircle(cx, cy, av / 2 - 2f * d - ring, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE })
+    c.drawPath(drop, white)
 
     // inside: photo or colour circle
-    val r = av / 2 - 2f * d - ring - 1.8f * d
+    val r = av / 2 - ring
     val photo = photoBitmap(p.photo)
     if (photo != null && !p.stale) {
         val sh = BitmapShader(photo, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
@@ -128,25 +125,20 @@ fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
     if (cap != null) {
         val left = pad + av + gap; val top = cy - bubH / 2 - 6 * d
         c.drawRoundRect(RectF(left, top, left + bubW, top + bubH), 14 * d, 14 * d, white)
-        // their colour as a strip down the left edge
-        c.save(); c.clipRect(left, top, left + 5 * d, top + bubH)
-        c.drawRoundRect(RectF(left, top, left + bubW, top + bubH), 14 * d, 14 * d, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col })
-        c.restore()
-        small.color = col; small.typeface = Typeface.DEFAULT_BOLD
-        c.drawText(cap.first, left + 15 * d, top + 17 * d, small)
-        c.drawText(cap.second, left + 15 * d, top + 35 * d, bold)
+        c.drawText(cap.first, left + 14 * d, top + 17 * d, small)
+        c.drawText(cap.second, left + 14 * d, top + 35 * d, bold)
     }
     return BitmapDrawable(ctx.resources, bmp).also { it.setBounds(0, 0, w, h) }
 }
 
 /** Where the pin's tip is inside its bitmap (fractions), for anchoring. */
-private fun anchorFor(ctx: Context, p: Pin, icon: BitmapDrawable): Pair<Float, Float> {
+internal fun anchorFor(ctx: Context, p: Pin, icon: BitmapDrawable): Pair<Float, Float> {
     val d = ctx.resources.displayMetrics.density
     val av = (if (p.big) 64 else 52) * d
     return ((6 * d + av / 2) / icon.bitmap.width) to ((6 * d + av + 9 * d) / icon.bitmap.height)
 }
 
-private class MapMemo { var fitted: Any? = Any(); var focused: Any? = null; var offset = -1 }
+internal class MapMemo { var fitted: Any? = Any(); var focused: Any? = null; var offset = -1 }
 
 /**
  * Full-screen light map with family pins, optional route line and place circles.

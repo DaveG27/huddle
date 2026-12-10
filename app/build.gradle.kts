@@ -72,6 +72,9 @@ dependencies {
     // Battery-friendly location
     implementation("com.google.android.gms:play-services-location:21.3.0")
 
-    // Map (OpenStreetMap, no key needed)
+    // Google Maps (the main map; key comes from google-services.json) - free on phones
+    implementation("com.google.android.gms:play-services-maps:19.0.0")
+
+    // Map (OpenStreetMap, no key needed) - fallback, and the place picker
     implementation("org.osmdroid:osmdroid-android:6.1.20")
 }

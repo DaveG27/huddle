@@ -88,5 +88,7 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
+        <!-- Google Maps: uses the Firebase project's key (needs "Maps SDK for Android" turned on in Google Cloud) -->
+        <meta-data android:name="com.google.android.geo.API_KEY" android:value="@string/google_api_key" />
     </application>
 </manifest>

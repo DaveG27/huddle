@@ -174,6 +174,13 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
             OutlinedButton({ LocationService.send(ctx, LocationService.ACTION_TEST_CRASH) }, enabled = crash) { Text("Test the crash screen (doesn't alert anyone)") }
         }
 
+        Section("Map") {
+            var gmap by remember { mutableStateOf(store.googleMap) }
+            ToggleRow("Google Maps", "The clean Google map. Turn off to use the free OpenStreetMap instead (if the map ever shows blank).", gmap) {
+                gmap = it; store.googleMap = it; HuddleMapPref.value = it
+            }
+        }
+
         Section("App") {
             Text("Huddle ${BuildConfig.VERSION_NAME}", color = Ink)
             OutlinedButton({ showUpdate = true }) { Text("Check for update") }
