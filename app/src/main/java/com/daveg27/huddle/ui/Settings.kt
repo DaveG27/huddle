@@ -29,6 +29,14 @@ import com.daveg27.huddle.LocationService
 import com.daveg27.huddle.Member
 import com.daveg27.huddle.Store
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 
 private val Emojis = listOf("", "😀", "😎", "🚗", "🏃", "👩", "👨", "👧", "👦", "👵", "👴", "🐶", "⭐", "❤️", "⚽")
 
@@ -44,7 +52,7 @@ fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
 fun ToggleRow(title: String, sub: String?, value: Boolean, onChange: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontSize = 16.sp)
+            Text(title, color = Ink, fontSize = 16.sp)
             if (sub != null) Text(sub, color = Dim, fontSize = 13.sp)
         }
         Switch(value, onChange)
@@ -61,8 +69,15 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
     var name by remember { mutableStateOf(store.name) }
     var colour by remember { mutableStateOf(if (store.colour != 0L) store.colour else colourFor(me ?: "")) }
     var emoji by remember { mutableStateOf(store.emoji) }
+    var photo by remember { mutableStateOf(store.photo) }
     var familyName by remember(st.familyTick) { mutableStateOf(store.familyName) }
     var saved by remember { mutableStateOf<String?>(null) }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            val b64 = withContext(Dispatchers.IO) { squarePhoto(ctx, uri) }
+            if (b64 != null) { photo = b64; Cloud.updatePhoto(ctx, b64); saved = "Photo saved" } else saved = "Couldn't read that photo"
+        }
+    }
     var placeAlerts by remember { mutableStateOf(store.placeAlerts) }
     var battAlerts by remember { mutableStateOf(store.batteryAlerts) }
     var driveAlerts by remember { mutableStateOf(store.driveAlerts) }
@@ -76,29 +91,39 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
     var removing by remember { mutableStateOf<Member?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Settings", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp, top = 4.dp))
+        Text("Settings", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp, top = 4.dp))
 
         Section("You") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(56.dp).clip(CircleShape).background(Color(colour)), contentAlignment = Alignment.Center) {
-                    Text(emoji.ifBlank { name.take(1).uppercase() }, color = Color.Black, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                val pbmp = remember(photo) { photoBitmap(photo)?.asImageBitmap() }
+                Box(Modifier.size(64.dp).clip(CircleShape).background(Color(colour)).clickable { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    contentAlignment = Alignment.Center) {
+                    if (pbmp != null) Image(pbmp, "Your photo", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    else Text(emoji.ifBlank { name.take(1).uppercase() }, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.width(12.dp))
                 OutlinedTextField(name, { name = it.take(20) }, Modifier.weight(1f), label = { Text("Your name") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                    Text(if (photo.isBlank()) "Add a photo" else "Change photo")
+                }
+                if (photo.isNotBlank()) TextButton({ photo = ""; Cloud.updatePhoto(ctx, "") }) { Text("Remove") }
+            }
+            Text("Your photo shows on the family map. Without one, your colour and icon are used.", color = Dim, fontSize = 12.sp)
             Text("Colour", color = Dim, fontSize = 13.sp)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (c in Palette) {
                     Box(Modifier.size(36.dp).clip(CircleShape).background(Color(c))
-                        .then(if (c == colour) Modifier.border(3.dp, Color.White, CircleShape) else Modifier).clickable { colour = c })
+                        .then(if (c == colour) Modifier.border(3.dp, Ink, CircleShape) else Modifier).clickable { colour = c })
                 }
             }
             Text("Map icon", color = Dim, fontSize = 13.sp)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (e in Emojis) {
                     Box(Modifier.size(40.dp).clip(CircleShape).background(if (e == emoji) Accent.copy(alpha = 0.35f) else Bg).clickable { emoji = e },
-                        contentAlignment = Alignment.Center) { Text(e.ifBlank { "Aa" }, fontSize = if (e.isBlank()) 13.sp else 20.sp, color = Color.White) }
+                        contentAlignment = Alignment.Center) { Text(e.ifBlank { "Aa" }, fontSize = if (e.isBlank()) 13.sp else 20.sp, color = Ink) }
                 }
             }
             Button({ Cloud.updateProfile(ctx, name.trim().ifBlank { store.name }, colour, emoji); saved = "Saved" }, enabled = name.isNotBlank()) { Text("Save") }
@@ -111,11 +136,11 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
                 Button({ scope.launch { try { Cloud.renameFamily(ctx, familyName.trim()); saved = "Family renamed" } catch (e: Exception) { saved = "Couldn't rename: ${e.message}" } } },
                     enabled = familyName.isNotBlank() && familyName.trim() != store.familyName) { Text("Rename family") }
-            } else Text(store.familyName, color = Color.White, fontSize = 17.sp)
+            } else Text(store.familyName, color = Ink, fontSize = 17.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Family code", color = Dim, fontSize = 13.sp)
-                    Text(store.code.chunked(3).joinToString(" "), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                    Text(store.code.chunked(3).joinToString(" "), color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                 }
                 Button({ showInvite = true }) { Text("Invite") }
             }
@@ -126,7 +151,7 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
                         Text(m.label(), color = Color.Black, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.width(10.dp))
-                    Text(m.name + (if (m.uid == me) " (you)" else "") + (if (m.uid == store.owner) " · owner" else ""), color = Color.White, modifier = Modifier.weight(1f))
+                    Text(m.name + (if (m.uid == me) " (you)" else "") + (if (m.uid == store.owner) " · owner" else ""), color = Ink, modifier = Modifier.weight(1f))
                     if (isOwner && m.uid != me) TextButton({ removing = m }) { Text("Remove", color = Accent) }
                 }
             }
@@ -150,7 +175,7 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
         }
 
         Section("App") {
-            Text("Huddle ${BuildConfig.VERSION_NAME}", color = Color.White)
+            Text("Huddle ${BuildConfig.VERSION_NAME}", color = Ink)
             OutlinedButton({ showUpdate = true }) { Text("Check for update") }
             OutlinedButton({ showLeave = true }) { Text("Leave family", color = Accent) }
         }
@@ -192,3 +217,24 @@ fun WeekDialog(close: () -> Unit) {
         text = { val t = text; if (t == null) CircularProgressIndicator() else Text(t.ifBlank { "Nothing recorded yet. Drives and time at places build up over the week." }) },
         confirmButton = { TextButton(close) { Text("Close") } })
 }
+
+/** Reads a picked photo, crops the centre square, shrinks to 160 px and returns small base64 JPEG (~8 KB). */
+fun squarePhoto(ctx: android.content.Context, uri: android.net.Uri): String? = try {
+    val src: android.graphics.Bitmap = if (android.os.Build.VERSION.SDK_INT >= 28) {
+        android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(ctx.contentResolver, uri)) { dec, info, _ ->
+            val m = minOf(info.size.width, info.size.height)
+            val sample = maxOf(1, m / 320)
+            dec.setTargetSize(info.size.width / sample, info.size.height / sample)
+            dec.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    } else {
+        val o = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+        ctx.contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it, null, o) }!!
+    }
+    val side = minOf(src.width, src.height)
+    val sq = android.graphics.Bitmap.createBitmap(src, (src.width - side) / 2, (src.height - side) / 2, side, side)
+    val small = android.graphics.Bitmap.createScaledBitmap(sq, 160, 160, true)
+    val out = java.io.ByteArrayOutputStream()
+    small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+    android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+} catch (_: Exception) { null }

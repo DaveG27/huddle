@@ -6,6 +6,8 @@ import android.location.Location
 import java.util.Locale
 
 object Geo {
+    fun distM(la1: Double, lo1: Double, la2: Double, lo2: Double): Float { val r = FloatArray(1); Location.distanceBetween(la1, lo1, la2, lo2, r); return r[0] }
+
     /** Street + town for a position. Blocking: call off the main thread. */
     @Suppress("DEPRECATION")
     fun name(ctx: Context, lat: Double, lon: Double): String? = try {

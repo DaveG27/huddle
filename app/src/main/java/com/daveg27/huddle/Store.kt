@@ -14,6 +14,12 @@ class Store(ctx: Context) {
     var name: String get() = str("name"); set(v) = put("name", v)
     var colour: Long get() = p.getLong("colour", 0L); set(v) = p.edit().putLong("colour", v).apply()
     var emoji: String get() = str("emoji"); set(v) = put("emoji", v)
+    /** Small square profile photo (JPEG, base64) shown on the map pin. */
+    var photo: String get() = str("photo"); set(v) = put("photo", v)
+    /** Where I've been staying (for "Here for 2 hrs"): anchor point and since when. */
+    var stayLat: Float get() = p.getFloat("stayLat", 0f); set(v) = p.edit().putFloat("stayLat", v).apply()
+    var stayLon: Float get() = p.getFloat("stayLon", 0f); set(v) = p.edit().putFloat("stayLon", v).apply()
+    var staySince: Long get() = p.getLong("staySince", 0L); set(v) = p.edit().putLong("staySince", v).apply()
     var familyId: String get() = str("family"); set(v) = put("family", v)
     var familyName: String get() = str("family_name"); set(v) = put("family_name", v)
     var code: String get() = str("code"); set(v) = put("code", v)

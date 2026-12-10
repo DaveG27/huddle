@@ -57,12 +57,14 @@ import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import java.util.Locale
 
-val Bg = Color(0xFF0E1116)
-val Card = Color(0xFF1A1F27)
-val Accent = Color(0xFFFF7A59)
-val Dim = Color(0xFF9AA4B2)
-val Good = Color(0xFF7CE08A)
-val Warn = Color(0xFFFFC857)
+// Light theme (clean, map-first), Huddle's own coral accent
+val Bg = Color(0xFFF3F4F7)
+val Card = Color(0xFFFFFFFF)
+val Ink = Color(0xFF15171C)
+val Accent = Color(0xFFFF6A45)
+val Dim = Color(0xFF6B7280)
+val Good = Color(0xFF16A061)
+val Warn = Color(0xFFC27C0E)
 val Palette = listOf(0xFFFF7A59, 0xFF4FC3F7, 0xFF7CE08A, 0xFFFFC857, 0xFFB39DDB, 0xFFF06292, 0xFF4DB6AC, 0xFFFF8A65)
 
 fun colourFor(uid: String) = Palette[(uid.hashCode() and 0x7fffffff) % Palette.size]
@@ -78,7 +80,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         intent?.getStringExtra("focus")?.let { focusUid.value = it }
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Card, onPrimary = Color.Black)) {
+            MaterialTheme(colorScheme = lightColorScheme(primary = Accent, background = Bg, surface = Card, onPrimary = Color.White, onSurface = Ink, onBackground = Ink, surfaceVariant = Color(0xFFE9EBF0), secondaryContainer = Color(0xFFFFE3DA), onSecondaryContainer = Ink)) {
                 Surface(Modifier.fillMaxSize(), color = Bg) { Root() }
             }
         }
@@ -118,7 +120,7 @@ fun Root() {
 
 @Composable
 fun Title(text: String, sub: String? = null) {
-    Text(text, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+    Text(text, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ink)
     if (sub != null) { Spacer(Modifier.height(6.dp)); Text(sub, color = Dim, fontSize = 15.sp) }
 }
 
@@ -234,7 +236,7 @@ fun Step(n: Int, title: String, body: String, done: Boolean, enabled: Boolean = 
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+            Text(title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
             Text(body, color = Dim, fontSize = 14.sp)
         }
         if (!done) { Spacer(Modifier.width(8.dp)); Button(onClick, enabled = enabled) { Text("Allow") } }

@@ -36,7 +36,11 @@ data class Member(
     val driving: Boolean = false,
     val tripTo: String = "",
     val tripEta: Long = 0L,
-    val tripUpdated: Long = 0L
+    val tripUpdated: Long = 0L,
+    /** At this spot since (ms); 0 = unknown. */
+    val sinceMs: Long = 0L,
+    /** Profile photo, base64 JPEG ("" = none). */
+    val photo: String = ""
 ) {
     /** On a Zipvia trip right now (updated in the last 10 minutes). */
     val onTrip: Boolean get() = tripTo.isNotBlank() && tripEta > 0 && System.currentTimeMillis() - tripUpdated < 10 * 60_000L
@@ -44,7 +48,7 @@ data class Member(
     fun toJson(): JSONObject = JSONObject().put("uid", uid).put("name", name).put("lat", lat ?: JSONObject.NULL).put("lon", lon ?: JSONObject.NULL)
         .put("acc", accuracyM ?: JSONObject.NULL).put("speed", speedMps ?: JSONObject.NULL).put("battery", battery ?: JSONObject.NULL)
         .put("charging", charging).put("updated", updatedMs).put("paused", paused).put("colour", colour).put("emoji", emoji).put("driving", driving)
-        .put("tripTo", tripTo).put("tripEta", tripEta).put("tripUpd", tripUpdated)
+        .put("tripTo", tripTo).put("tripEta", tripEta).put("tripUpd", tripUpdated).put("since", sinceMs).put("photo", photo)
 
     companion object {
         fun fromJson(o: JSONObject) = Member(
@@ -53,7 +57,7 @@ data class Member(
             if (o.isNull("acc")) null else o.optDouble("acc").toFloat(), if (o.isNull("speed")) null else o.optDouble("speed").toFloat(),
             if (o.isNull("battery")) null else o.optInt("battery"), o.optBoolean("charging"), o.optLong("updated"), o.optBoolean("paused"),
             o.optLong("colour"), o.optString("emoji"), o.optBoolean("driving"),
-            o.optString("tripTo"), o.optLong("tripEta"), o.optLong("tripUpd")
+            o.optString("tripTo"), o.optLong("tripEta"), o.optLong("tripUpd"), o.optLong("since"), o.optString("photo")
         )
 
         fun fromDoc(d: DocumentSnapshot): Member {
@@ -64,7 +68,8 @@ data class Member(
                 d.getLong("colour") ?: 0L, d.getString("emoji") ?: "", d.getBoolean("driving") ?: false,
                 (d.get("trip") as? Map<*, *>)?.get("to") as? String ?: "",
                 ((d.get("trip") as? Map<*, *>)?.get("eta") as? Number)?.toLong() ?: 0L,
-                ((d.get("trip") as? Map<*, *>)?.get("updated") as? Number)?.toLong() ?: 0L)
+                ((d.get("trip") as? Map<*, *>)?.get("updated") as? Number)?.toLong() ?: 0L,
+                d.getLong("since") ?: 0L, d.getString("photo") ?: "")
         }
 
         fun listFromJson(s: String): List<Member> = try {
@@ -206,6 +211,10 @@ object Cloud {
         data["updated"] = FieldValue.serverTimestamp()
         data["clientTime"] = System.currentTimeMillis()
         if (loc != null && !paused) {
+            // "Here for ..." - reset the stay when I've moved more than 200 m
+            val d = Geo.distM(s.stayLat.toDouble(), s.stayLon.toDouble(), loc.latitude, loc.longitude)
+            if (s.staySince == 0L || d > 200) { s.stayLat = loc.latitude.toFloat(); s.stayLon = loc.longitude.toFloat(); s.staySince = loc.time.takeIf { it > 0 } ?: System.currentTimeMillis() }
+            data["since"] = s.staySince
             data["lat"] = loc.latitude; data["lon"] = loc.longitude
             data["acc"] = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null
             data["speed"] = if (loc.hasSpeed()) loc.speed.toDouble() else null
@@ -219,6 +228,12 @@ object Cloud {
         val s = Store(ctx); s.name = name; s.colour = colour; s.emoji = emoji
         val uid = myUid ?: return
         if (s.inFamily) fam(ctx).collection("members").document(uid).set(mapOf("name" to name, "colour" to colour, "emoji" to emoji), SetOptions.merge())
+    }
+
+    fun updatePhoto(ctx: Context, b64: String) {
+        val s = Store(ctx); s.photo = b64
+        val uid = myUid ?: return
+        if (s.inFamily) fam(ctx).collection("members").document(uid).set(mapOf("photo" to b64), SetOptions.merge())
     }
 
     suspend fun renameFamily(ctx: Context, name: String) {

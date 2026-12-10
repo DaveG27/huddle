@@ -2,44 +2,138 @@ package com.daveg27.huddle.ui
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
+import android.util.Base64
+import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.CopyrightOverlay
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
 
-data class Pin(val key: String, val lat: Double, val lon: Double, val label: String, val colour: Long, val stale: Boolean)
+/**
+ * A person on the map. [caption] is the little bubble beside the pin ("Here for" / "3 hrs, 21 mins"),
+ * [badge] a small emoji at the pin's corner (e.g. a car while driving).
+ */
+data class Pin(val key: String, val lat: Double, val lon: Double, val label: String, val colour: Long, val stale: Boolean,
+               val photo: String = "", val caption: Pair<String, String>? = null, val badge: String = "", val big: Boolean = false)
 data class Zone(val lat: Double, val lon: Double, val radiusM: Int, val name: String)
 
-fun pinIcon(ctx: Context, label: String, colour: Long, stale: Boolean): BitmapDrawable {
+/** Clean light street map (CARTO Voyager, high-resolution tiles). */
+val LightMap = XYTileSource("CartoVoyager", 0, 20, 256, "@2x.png",
+    arrayOf("https://a.basemaps.cartocdn.com/rastertiles/voyager/", "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
+        "https://c.basemaps.cartocdn.com/rastertiles/voyager/", "https://d.basemaps.cartocdn.com/rastertiles/voyager/"),
+    "© OpenStreetMap contributors © CARTO")
+
+private val photoCache = LruCache<Int, Bitmap>(24)
+
+/** Decodes a base64 profile photo (cached). */
+fun photoBitmap(b64: String): Bitmap? {
+    if (b64.isBlank()) return null
+    val k = b64.hashCode()
+    photoCache.get(k)?.let { return it }
+    return try {
+        val bytes = Base64.decode(b64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { photoCache.put(k, it) }
+    } catch (_: Exception) { null }
+}
+
+/** Teardrop avatar pin (photo, or colour + initial/emoji), with an optional caption bubble to its right. */
+fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
     val d = ctx.resources.displayMetrics.density
-    val size = (44 * d).toInt()
-    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val av = (if (p.big) 64 else 52) * d          // avatar diameter incl. white rim
+    val tip = 9 * d                                // pointer below the circle
+    val pad = 4 * d                                // room for the shadow
+    val ring = 3.5f * d
+
+    // caption bubble size
+    val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12.5f * d; color = 0xFF6B7280.toInt() }
+    val bold = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 15f * d; color = 0xFF15171C.toInt(); typeface = Typeface.DEFAULT_BOLD }
+    val cap = p.caption
+    val bubW = if (cap == null) 0f else maxOf(small.measureText(cap.first), bold.measureText(cap.second)) + 26 * d
+    val bubH = 44 * d
+    val gap = if (cap == null) 0f else 6 * d
+
+    val w = (pad + av + gap + bubW + pad).toInt()
+    val h = (pad + av + tip + pad).toInt()
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
-    val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    p.color = android.graphics.Color.WHITE; c.drawCircle(size / 2f, size / 2f, size / 2f, p)
-    p.color = if (stale) 0xFF7A828E.toInt() else colour.toInt(); c.drawCircle(size / 2f, size / 2f, size / 2f - 3 * d, p)
-    p.color = android.graphics.Color.BLACK; p.textSize = 20 * d; p.textAlign = Paint.Align.CENTER; p.isFakeBoldText = true
-    c.drawText(label, size / 2f, size / 2f - (p.descent() + p.ascent()) / 2, p)
-    return BitmapDrawable(ctx.resources, bmp)
+    val cx = pad + av / 2; val cy = pad + av / 2
+
+    // white teardrop with soft shadow
+    val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; setShadowLayer(3.5f * d, 0f, 1.2f * d, 0x55000000) }
+    val drop = Path().apply {
+        addCircle(cx, cy, av / 2, Path.Direction.CW)
+        moveTo(cx - av * 0.22f, cy + av * 0.42f); lineTo(cx, cy + av / 2 + tip); lineTo(cx + av * 0.22f, cy + av * 0.42f); close()
+    }
+    c.drawPath(drop, white)
+
+    // inside: photo or colour circle
+    val r = av / 2 - ring
+    val photo = photoBitmap(p.photo)
+    if (photo != null && !p.stale) {
+        val sh = BitmapShader(photo, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val s = (2 * r) / minOf(photo.width, photo.height)
+        sh.setLocalMatrix(Matrix().apply { setScale(s, s); postTranslate(cx - photo.width * s / 2, cy - photo.height * s / 2) })
+        c.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = sh })
+    } else {
+        c.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (p.stale) 0xFFA0A6B0.toInt() else p.colour.toInt() })
+        val t = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE; textSize = r * 0.95f; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD
+        }
+        c.drawText(p.label, cx, cy - (t.descent() + t.ascent()) / 2, t)
+    }
+    if (photo != null && p.stale) c.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88FFFFFF.toInt() })
+
+    // corner badge (car, low battery...)
+    if (p.badge.isNotBlank()) {
+        val br = 11 * d; val bx = cx + av * 0.36f; val by = cy + av * 0.30f
+        c.drawCircle(bx, by, br, white)
+        val t = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12 * d; textAlign = Paint.Align.CENTER }
+        c.drawText(p.badge, bx, by - (t.descent() + t.ascent()) / 2, t)
+    }
+
+    // caption bubble
+    if (cap != null) {
+        val left = pad + av + gap; val top = cy - bubH / 2 - 6 * d
+        c.drawRoundRect(RectF(left, top, left + bubW, top + bubH), 12 * d, 12 * d, white)
+        c.drawText(cap.first, left + 13 * d, top + 17 * d, small)
+        c.drawText(cap.second, left + 13 * d, top + 35 * d, bold)
+    }
+    return BitmapDrawable(ctx.resources, bmp).also { it.setBounds(0, 0, w, h) }
+}
+
+/** Where the pin's tip is inside its bitmap (fractions), for anchoring. */
+private fun anchorFor(ctx: Context, p: Pin, icon: BitmapDrawable): Pair<Float, Float> {
+    val d = ctx.resources.displayMetrics.density
+    val av = (if (p.big) 64 else 52) * d
+    return ((4 * d + av / 2) / icon.bitmap.width) to ((4 * d + av + 9 * d) / icon.bitmap.height)
 }
 
 private class MapMemo { var fitted: Any? = Any(); var focused: Any? = null }
 
 /**
- * OpenStreetMap with family pins, optional route line and place circles.
+ * Full-screen light map with family pins, optional route line and place circles.
  * Fits everything in view whenever [fitKey] changes; flies to [focus] when [focusKey] changes.
+ * [bottomPadPx] keeps fitted pins clear of the bottom sheet.
  */
 @Composable
 fun OsmMap(
@@ -50,6 +144,7 @@ fun OsmMap(
     fitKey: Any? = null,
     focus: GeoPoint? = null,
     focusKey: Any? = null,
+    bottomPadPx: Int = 0,
     onPin: (String) -> Unit = {},
     onMap: (MapView) -> Unit = {}
 ) {
@@ -57,10 +152,12 @@ fun OsmMap(
     val memo = remember { MapMemo() }
     AndroidView(factory = { c ->
         MapView(c).apply {
-            setTileSource(TileSourceFactory.MAPNIK)
+            setTileSource(LightMap)
+            isTilesScaledToDpi = true
             setMultiTouchControls(true)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
             controller.setZoom(6.0); controller.setCenter(GeoPoint(54.0, -2.5))
+            overlays.add(CopyrightOverlay(c).apply { setTextSize(9); setAlignBottom(false); setAlignRight(false) })
             onMap(this)
         }
     }, update = { map ->
@@ -68,30 +165,39 @@ fun OsmMap(
         for (z in zones) {
             map.overlays.add(Polygon(map).apply {
                 points = Polygon.pointsAsCircle(GeoPoint(z.lat, z.lon), z.radiusM.toDouble())
-                fillPaint.color = 0x22FF7A59; outlinePaint.color = 0x88FF7A59.toInt(); outlinePaint.strokeWidth = 3f
+                fillPaint.color = 0x22FF6A45; outlinePaint.color = 0x99FF6A45.toInt(); outlinePaint.strokeWidth = 3f
                 title = z.name
             })
         }
         if (line.size >= 2) map.overlays.add(Polyline(map).apply {
-            setPoints(line); outlinePaint.color = 0xFF4FC3F7.toInt(); outlinePaint.strokeWidth = 10f
+            setPoints(line); outlinePaint.color = 0xFFFF6A45.toInt(); outlinePaint.strokeWidth = 10f
         })
         val pts = mutableListOf<GeoPoint>()
-        for (p in pins) {
+        // draw the big (selected) pin last so it sits on top
+        for (p in pins.sortedBy { it.big }) {
             val gp = GeoPoint(p.lat, p.lon); pts += gp
+            val icon = pinIcon(ctx, p)
+            val (ax, ay) = anchorFor(ctx, p, icon)
             map.overlays.add(Marker(map).apply {
-                position = gp; icon = pinIcon(ctx, p.label, p.colour, p.stale); setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                position = gp; this.icon = icon; setAnchor(ax, ay)
                 setOnMarkerClickListener { _, _ -> onPin(p.key); true }
             })
         }
         pts += line
+        val padB = bottomPadPx
         if (focus != null && focusKey != null && memo.focused != focusKey) {
             memo.focused = focusKey; memo.fitted = fitKey
             map.controller.animateTo(focus, 16.0, 600L)
+            // nudge up so the pin isn't hidden behind the sheet
+            if (padB > 0) map.postDelayed({ map.scrollBy(0, padB / 2) }, 650)
         } else if (memo.fitted != fitKey && pts.isNotEmpty()) {
             memo.fitted = fitKey
             map.post {
-                if (pts.size == 1) { map.controller.setZoom(15.0); map.controller.setCenter(pts[0]) }
-                else runCatching { map.zoomToBoundingBox(BoundingBox.fromGeoPoints(pts).increaseByScale(1.4f), false, 60) }
+                if (pts.size == 1) { map.controller.setZoom(15.0); map.controller.setCenter(pts[0]); if (padB > 0) map.scrollBy(0, padB / 2) }
+                else runCatching {
+                    map.zoomToBoundingBox(BoundingBox.fromGeoPoints(pts).increaseByScale(1.5f), false, 80)
+                    if (padB > 0) map.scrollBy(0, padB / 2)
+                }
             }
         }
         map.invalidate()

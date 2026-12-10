@@ -60,7 +60,7 @@ fun PlacesTab(st: HomeState) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Places", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("Places", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text("Get told when anyone arrives or leaves", color = Dim, fontSize = 13.sp)
             }
             Button({ editing = Place("", "", 0.0, 0.0, 150, true) }) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Add") }
@@ -68,7 +68,7 @@ fun PlacesTab(st: HomeState) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (st.places.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(16.dp)) {
-                    Text("No places yet", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("No places yet", color = Ink, fontWeight = FontWeight.SemiBold)
                     Text("Add Home, Work, School… and Huddle tells the family when someone arrives or leaves.", color = Dim, fontSize = 14.sp)
                 }
             }
@@ -87,7 +87,7 @@ fun PlacesTab(st: HomeState) {
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(p.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                        Text(p.name, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                         Text(if (here.isEmpty()) "Nobody here" else "Here now: " + here.joinToString { it.name }, color = if (here.isEmpty()) Dim else Good, fontSize = 13.sp)
                         Text("${p.radiusM} m area · " + if (p.alerts) "alerts on" else "alerts off", color = Dim, fontSize = 12.sp)
                     }
@@ -144,14 +144,14 @@ fun PlaceEditor(start: Place, close: () -> Unit) {
 
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(close) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
-            Text(if (start.id.isBlank()) "Add a place" else "Edit place", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            IconButton(close) { Icon(Icons.Default.ArrowBack, "Back", tint = Ink) }
+            Text(if (start.id.isBlank()) "Add a place" else "Edit place", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
         Text("Move the map so the pin is on the place", color = Dim, fontSize = 13.sp)
         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(18.dp))) {
             AndroidView(factory = { c ->
                 MapView(c).apply {
-                    setTileSource(TileSourceFactory.MAPNIK)
+                    setTileSource(LightMap); isTilesScaledToDpi = true
                     setMultiTouchControls(true)
                     zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                     if (start.id.isNotBlank()) { controller.setZoom(17.0); controller.setCenter(GeoPoint(start.lat, start.lon)) }
@@ -179,10 +179,10 @@ fun PlaceEditor(start: Place, close: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (q in listOf("Home", "Work", "School", "Gym", "Nan's")) AssistChip({ name = q }, label = { Text(q) })
         }
-        Text("Area: ${radius.toInt()} m", color = Color.White)
+        Text("Area: ${radius.toInt()} m", color = Ink)
         Slider(radius, { radius = it }, valueRange = 75f..500f, steps = 16)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Arrive / leave alerts", color = Color.White, modifier = Modifier.weight(1f))
+            Text("Arrive / leave alerts", color = Ink, modifier = Modifier.weight(1f))
             Switch(alerts, { alerts = it })
         }
         Button({

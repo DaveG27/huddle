@@ -46,7 +46,7 @@ fun DrivingTab(st: HomeState) {
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(start = 18.dp, end = 12.dp, top = 12.dp)) {
-            Text("Driving", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Driving", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text("Drives over half a mile, kept for 30 days", color = Dim, fontSize = 13.sp)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -68,7 +68,7 @@ fun DrivingTab(st: HomeState) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(dfmt.format(Date(t.startMs)) + " · ${t.minutes} min", color = Dim, fontSize = 13.sp)
-                                Text("${t.fromName} → ${t.toName}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 2)
+                                Text("${t.fromName} → ${t.toName}", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 2)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("${t.score}", color = scoreColour(t.score), fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -115,13 +115,13 @@ fun WeekSummary(all: List<Trip>) {
             Stat("%.0f".format(miles), "miles")
             Stat("${week.maxOfOrNull { it.maxMph } ?: 0}", "top mph")
             Stat("${week.sumOf { it.hardBrakes }}", "hard brakes")
-            Stat(score?.toString() ?: "–", "score", score?.let { scoreColour(it) } ?: Color.White)
+            Stat(score?.toString() ?: "–", "score", score?.let { scoreColour(it) } ?: Ink)
         }
     }
 }
 
 @Composable
-fun Stat(value: String, label: String, colour: Color = Color.White) {
+fun Stat(value: String, label: String, colour: Color = Ink) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, color = colour, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text(label, color = Dim, fontSize = 11.sp)
