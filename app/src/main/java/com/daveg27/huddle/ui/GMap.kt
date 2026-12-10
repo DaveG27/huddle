@@ -284,7 +284,8 @@ fun cachedIcon(ctx: android.content.Context, p: Pin) = iconCache.get(p) ?: pinIc
 
 /** Clean Life360-style look and no extra buttons. */
 fun GoogleMap.huddleStyle() {
-    runCatching { setMapStyle(MapStyleOptions(CLEAN_STYLE)) }
+    // Google's own look with shop, park and place names showing, like Life360
+    runCatching { setMapStyle(null) }
     uiSettings.apply {
         isMapToolbarEnabled = false; isZoomControlsEnabled = false; isCompassEnabled = false
         isMyLocationButtonEnabled = false; isRotateGesturesEnabled = false; isTiltGesturesEnabled = false
