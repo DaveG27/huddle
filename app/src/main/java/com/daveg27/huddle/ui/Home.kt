@@ -150,6 +150,29 @@ fun Home(onLeft: () -> Unit) {
     }
 }
 
+class Stay(val lat: Double, val lon: Double, val sinceMs: Long, val checkedMs: Long)
+
+/**
+ * When did this person arrive at (lat, lon)? Walks back through today's (and if need be
+ * yesterday's) history while the points stay within 250 m. One stray point is ignored;
+ * two in a row away means they'd left. 0 = can't tell.
+ */
+suspend fun stayFromHistory(ctx: Context, uid: String, lat: Double, lon: Double): Long {
+    val now = System.currentTimeMillis()
+    var since = 0L
+    var strays = 0
+    for (day in listOf(now, now - 86_400_000L)) {
+        val pts = withContext(Dispatchers.IO) { Cloud.loadHistory(ctx, uid, day) }.sortedByDescending { it.first }
+        if (pts.isEmpty()) { if (day == now) continue else return since }
+        for ((t, a, o) in pts) {
+            if (Geo.distM(lat, lon, a, o) <= 250) { since = t; strays = 0 }
+            else if (++strays >= 2) return since
+        }
+        if (since == 0L) return 0L
+    }
+    return since
+}
+
 /** "3 hrs, 21 mins" / "45 mins" */
 fun stayText(ms: Long): String {
     val m = (ms / 60_000).toInt()
@@ -170,7 +193,8 @@ fun Member.caption(): Pair<String, String>? {
         stale -> "Last seen" to ago(updatedMs)
         driving || mph >= 8 -> "Driving" to (if (mph >= 5) "$mph mph" else "now")
         sinceMs > 0 && now - sinceMs >= 2 * 60_000L -> "Here for" to stayText(now - sinceMs)
-        else -> "Here" to "just arrived"
+        sinceMs > 0 -> "Here" to "just arrived"
+        else -> "Updated" to ago(updatedMs)
     }
 }
 
@@ -239,8 +263,28 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
     }
     LaunchedEffect(toast) { if (toast != null) { delay(3000); toast = null } }
 
+    // How long each person has been where they are, worked out from their location history.
+    // Works for phones on older versions too, and isn't fooled by one jumpy GPS fix.
+    val stays = remember { mutableStateMapOf<String, Stay>() }
+    LaunchedEffect(st.members) {
+        for (m in st.members) {
+            val lat = m.lat ?: continue; val lon = m.lon ?: continue
+            val old = stays[m.uid]
+            val moved = old == null || Geo.distM(old.lat, old.lon, lat, lon) > 250
+            if (!moved && System.currentTimeMillis() - old!!.checkedMs < 5 * 60_000L) continue
+            val since = try { stayFromHistory(ctx, m.uid, lat, lon) } catch (_: Exception) { 0L }
+            stays[m.uid] = Stay(lat, lon, since, System.currentTimeMillis())
+        }
+    }
+
     val me = Cloud.myUid
-    val sorted = remember(st.members, nowTick) { st.members.sortedWith(compareBy<Member> { it.uid != me }.thenByDescending { it.updatedMs }) }
+    val sorted = remember(st.members, nowTick, stays.toMap()) {
+        st.members.map { m ->
+            val h = stays[m.uid]?.sinceMs ?: 0L
+            val best = listOf(m.sinceMs, h).filter { it > 0 }.minOrNull() ?: 0L
+            if (best != m.sinceMs) m.copy(sinceMs = best) else m
+        }.sortedWith(compareBy<Member> { it.uid != me }.thenByDescending { it.updatedMs })
+    }
     val sel = sorted.firstOrNull { it.uid == selected }
 
     // the tab bar floats over the bottom of the map, so the sheet peeks up past it

@@ -213,7 +213,9 @@ object Cloud {
         if (loc != null && !paused) {
             // "Here for ..." - reset the stay when I've moved more than 200 m
             val d = Geo.distM(s.stayLat.toDouble(), s.stayLon.toDouble(), loc.latitude, loc.longitude)
-            if (s.staySince == 0L || d > 200) { s.stayLat = loc.latitude.toFloat(); s.stayLon = loc.longitude.toFloat(); s.staySince = loc.time.takeIf { it > 0 } ?: System.currentTimeMillis() }
+            // a rough fix (wifi/cell, often hundreds of metres out) shouldn't count as leaving
+            val rough = loc.hasAccuracy() && loc.accuracy > 100f
+            if (s.staySince == 0L || (d > 200 && !rough)) { s.stayLat = loc.latitude.toFloat(); s.stayLon = loc.longitude.toFloat(); s.staySince = loc.time.takeIf { it > 0 } ?: System.currentTimeMillis() }
             data["since"] = s.staySince
             data["lat"] = loc.latitude; data["lon"] = loc.longitude
             data["acc"] = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null
