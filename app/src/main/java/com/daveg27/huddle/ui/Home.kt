@@ -207,7 +207,14 @@ fun Member.badge(): String = when {
 
 /** Round avatar: photo if they've set one, otherwise their colour with initial/emoji. */
 @Composable
-fun Avatar(m: Member, size: androidx.compose.ui.unit.Dp) {
+fun Avatar(m: Member, size: androidx.compose.ui.unit.Dp, ring: Boolean = false) {
+    if (ring) {
+        // coloured ring in their colour, a white gap, then the photo/initial
+        val c = if (m.stale) Color(0xFFA0A6B0) else Color(m.colourValue())
+        Box(Modifier.size(size).clip(CircleShape).background(c).padding(2.5.dp).clip(CircleShape).background(Color.White).padding(2.dp),
+            contentAlignment = Alignment.Center) { Avatar(m, size - 9.dp) }
+        return
+    }
     val bmp = remember(m.photo) { photoBitmap(m.photo)?.asImageBitmap() }
     Box(Modifier.size(size).clip(CircleShape).background(if (m.stale) Color(0xFFA0A6B0) else Color(m.colourValue())), contentAlignment = Alignment.Center) {
         if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (m.stale) 0.6f else 1f)
@@ -216,8 +223,8 @@ fun Avatar(m: Member, size: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-fun RoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, tint: Color = Ink, onClick: () -> Unit) {
-    Surface(shape = CircleShape, color = Card, shadowElevation = 6.dp, modifier = Modifier.size(52.dp)) {
+fun RoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, tint: Color = Brand, onClick: () -> Unit) {
+    Surface(shape = CircleShape, color = Card, shadowElevation = 8.dp, modifier = Modifier.size(52.dp)) {
         IconButton(onClick) { Icon(icon, desc, tint = tint, modifier = Modifier.size(26.dp)) }
     }
 }
@@ -302,46 +309,60 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
     BottomSheetScaffold(
         scaffoldState = sheet,
         sheetPeekHeight = peek,
-        sheetContainerColor = Card,
-        sheetShadowElevation = 10.dp,
+        sheetContainerColor = Bg,
+        sheetShadowElevation = 16.dp,
+        sheetDragHandle = null,
         sheetTonalElevation = 0.dp,
         sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
         containerColor = Bg,
         sheetContent = {
             Column(Modifier.fillMaxWidth().heightIn(max = 620.dp)) {
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { showInvite = true }.padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(store.familyName.ifBlank { "Family" } + "".repeat(st.familyTick * 0), color = Ink, fontSize = 26.sp,
-                            fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFFE9EBF0)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.PersonAdd, "Invite", tint = Ink, modifier = Modifier.size(18.dp))
+                // violet header: handle, family name, invite, sharing switch
+                Column(Modifier.fillMaxWidth().background(BrandBrush).padding(bottom = 14.dp)) {
+                    Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp, bottom = 8.dp).size(42.dp, 5.dp)
+                        .clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.55f)))
+                    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { showInvite = true }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f, fill = false)) {
+                                Text(store.familyName.ifBlank { "Family" } + "".repeat(st.familyTick * 0), color = Color.White, fontSize = 26.sp,
+                                    fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                val out = sorted.count { !it.paused && it.lat != null }
+                                Text("${sorted.size} member${if (sorted.size == 1) "" else "s"} · $out on the map", color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Box(Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.PersonAdd, "Invite", tint = Color.White, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Switch(sharing, modifier = Modifier.scale(0.85f), colors = SwitchDefaults.colors(
+                                checkedThumbColor = Brand, checkedTrackColor = Color.White, checkedBorderColor = Color.White,
+                                uncheckedThumbColor = Color.White, uncheckedTrackColor = Color.White.copy(alpha = 0.25f), uncheckedBorderColor = Color.White.copy(alpha = 0.6f)),
+                                onCheckedChange = { on ->
+                                    sharing = on; store.sharing = on
+                                    if (on) LocationService.startIfNeeded(ctx) else { Cloud.upload(ctx, null, paused = true); LocationService.stop(ctx) }
+                                })
+                            Text(if (sharing) "Sharing" else "Paused", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Switch(sharing, modifier = Modifier.scale(0.85f), onCheckedChange = { on ->
-                            sharing = on; store.sharing = on
-                            if (on) LocationService.startIfNeeded(ctx) else { Cloud.upload(ctx, null, paused = true); LocationService.stop(ctx) }
-                        })
-                        Text(if (sharing) "Sharing" else "Paused", color = if (sharing) Good else Warn, fontSize = 11.sp)
-                    }
                 }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssistChip({ scope.launch { sendWithLocation(ctx, "checkin") { "${store.name} checked in at $it" }; toast = "Check-in sent to the family" } },
-                        label = { Text("Check in") }, leadingIcon = { Icon(Icons.Default.CheckCircle, null, Modifier.size(18.dp), tint = Good) })
-                    AssistChip({ showMsg = true }, label = { Text("Message") }, leadingIcon = { Icon(Icons.Default.Chat, null, Modifier.size(18.dp)) })
+                    TintChip("Check in", Icons.Default.CheckCircle, Good) {
+                        scope.launch { sendWithLocation(ctx, "checkin") { "${store.name} checked in at $it" }; toast = "Check-in sent to the family" }
+                    }
+                    TintChip("Message", Icons.Default.Chat, Brand) { showMsg = true }
                     val shareOn = store.shareActive.also { shareTick.hashCode() }
-                    AssistChip({ showShare = true }, label = { Text(if (shareOn) "Link · until " + SimpleDateFormat("HH:mm", Locale.UK).format(Date(store.shareUntil)) else "Share link") },
-                        leadingIcon = { Icon(Icons.Default.Link, null, Modifier.size(18.dp), tint = if (shareOn) Accent else Ink) })
-                    AssistChip({ showInvite = true }, label = { Text("Invite") }, leadingIcon = { Icon(Icons.Default.PersonAdd, null, Modifier.size(18.dp)) })
+                    TintChip(if (shareOn) "Link · until " + SimpleDateFormat("HH:mm", Locale.UK).format(Date(store.shareUntil)) else "Share link",
+                        Icons.Default.Link, Color(0xFF1E88E5)) { showShare = true }
+                    TintChip("Invite", Icons.Default.PersonAdd, Accent) { showInvite = true }
                 }
                 st.error?.let { Text(it, color = Accent, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontSize = 13.sp) }
                 if (historyDay != null && sel != null) {
                     HistoryBar(sel.name, historyDay!!, history, onDay = { historyDay = it }, onClose = { historyDay = null; fitKey++ })
                 }
-                LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp + barH)) {
+                LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp + barH)) {
                     if (sorted.size <= 1) item {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                             Text("Just you so far", color = Ink, fontWeight = FontWeight.SemiBold)
@@ -385,12 +406,12 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                 RoundButton(Icons.Default.Notifications, "Recent alerts") { showAlerts = true }
             }
             // sheet pulled right down: a pill to bring it back
-            if (hidden) Surface(shape = RoundedCornerShape(26.dp), color = Card, shadowElevation = 6.dp,
+            if (hidden) Surface(shape = RoundedCornerShape(26.dp), color = Brand, shadowElevation = 10.dp,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp).clickable { scope.launch { sheet.bottomSheetState.partialExpand() } }) {
-                Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.KeyboardArrowUp, null, tint = Ink)
+                Row(Modifier.background(BrandBrush).padding(horizontal = 20.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.KeyboardArrowUp, null, tint = Color.White)
                     Spacer(Modifier.width(6.dp))
-                    Text("${store.familyName.ifBlank { "Family" }} · ${sorted.size}", color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("${store.familyName.ifBlank { "Family" }} · ${sorted.size}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
             }
             // right, above the sheet: show me / show everyone
@@ -399,12 +420,12 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                 RoundButton(Icons.Default.Groups, "Show everyone") { selected = null; historyDay = null; fitKey++ }
             }
             // left, above the sheet: SOS
-            Surface(shape = RoundedCornerShape(26.dp), color = Card, shadowElevation = 6.dp,
+            Surface(shape = RoundedCornerShape(26.dp), color = Danger, shadowElevation = 10.dp,
                 modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = if (hidden) 84.dp else above).clickable { showSos = true }) {
                 Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Warning, null, tint = Color(0xFFD32F2F), modifier = Modifier.size(22.dp))
+                    Icon(Icons.Default.Warning, null, tint = Color.White, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("SOS", color = Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("SOS", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
                 }
             }
             toast?.let {
@@ -428,19 +449,47 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
 }
 
 @Composable
+fun TintChip(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, onClick: () -> Unit) {
+    Surface(shape = RoundedCornerShape(50), color = Card, shadowElevation = 1.5.dp) {
+        Row(Modifier.clickable { onClick() }.background(tint.copy(alpha = 0.10f)).padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(18.dp), tint = tint)
+            Spacer(Modifier.width(6.dp))
+            Text(text, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+fun BatteryPill(b: Int, charging: Boolean) {
+    val c = when { charging -> Good; b <= 15 -> Danger; b <= 35 -> Warn; else -> Good }
+    Row(Modifier.clip(RoundedCornerShape(50)).background(c.copy(alpha = 0.12f)).padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (charging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd, null, tint = c, modifier = Modifier.size(13.dp))
+        Text("$b%", color = c, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
 fun MemberRow(m: Member, isMe: Boolean, place: String?, tick: Int, expanded: Boolean,
               onTap: () -> Unit, onGo: () -> Unit, onHistory: () -> Unit, onDrives: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable { onTap() }.background(if (expanded) Color(0xFFFFF1EC) else Color.Transparent)
-        .padding(horizontal = 20.dp, vertical = 12.dp)) {
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), shape = RoundedCornerShape(20.dp),
+        color = if (expanded) BrandSoft else Card, shadowElevation = if (expanded) 5.dp else 2.dp,
+        border = if (expanded) androidx.compose.foundation.BorderStroke(1.5.dp, Brand.copy(alpha = 0.45f)) else null) {
+    Column(Modifier.fillMaxWidth().clickable { onTap() }.padding(horizontal = 14.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box {
-                Avatar(m, 52.dp)
-                if (m.badge().isNotBlank()) Box(Modifier.align(Alignment.BottomEnd).size(20.dp).clip(CircleShape).background(Color.White),
-                    contentAlignment = Alignment.Center) { Text(m.badge(), fontSize = 11.sp) }
+                Avatar(m, 56.dp, ring = true)
+                if (m.badge().isNotBlank()) Box(Modifier.align(Alignment.BottomEnd).size(22.dp).clip(CircleShape).background(Color.White),
+                    contentAlignment = Alignment.Center) { Text(m.badge(), fontSize = 12.sp) }
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(if (isMe) "${m.name} (you)" else m.name, color = Ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isMe) "${m.name} (you)" else m.name, color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp,
+                        maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                    m.battery?.let { b -> Spacer(Modifier.width(8.dp)); BatteryPill(b, m.charging) }
+                }
                 val where = when {
                     m.paused -> "Sharing paused"
                     m.lat == null -> "Waiting for location"
@@ -448,41 +497,39 @@ fun MemberRow(m: Member, isMe: Boolean, place: String?, tick: Int, expanded: Boo
                 }
                 Text(where, color = if (m.paused) Warn else Ink, fontSize = 14.sp, maxLines = 1)
                 if (m.onTrip && !m.paused) Text("→ ${m.tripTo} · arriving ${SimpleDateFormat("HH:mm", Locale.UK).format(Date(m.tripEta))}",
-                    color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val now = System.currentTimeMillis().also { tick.hashCode() }
-                    val mph = m.speedMps?.let { (it * 2.237f).toInt() } ?: 0
-                    val line = when {
-                        m.paused -> ago(m.updatedMs)
-                        m.stale -> "Last seen ${ago(m.updatedMs)}"
-                        m.driving || mph >= 8 -> "Driving · $mph mph"
-                        m.sinceMs > 0 && now - m.sinceMs >= 2 * 60_000L -> "Since " + SimpleDateFormat("HH:mm", Locale.UK).format(Date(m.sinceMs)) + " · " + ago(m.updatedMs)
-                        else -> ago(m.updatedMs)
-                    }
-                    Text(line, color = if (m.stale) Warn else Dim, fontSize = 13.sp)
-                    m.battery?.let { b ->
-                        Text("  ·  ", color = Dim, fontSize = 13.sp)
-                        Icon(if (m.charging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd, null,
-                            tint = if (b <= 15 && !m.charging) Accent else Dim, modifier = Modifier.size(14.dp))
-                        Text("$b%", color = if (b <= 15 && !m.charging) Accent else Dim, fontSize = 13.sp)
-                    }
+                    color = Brand, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                val now = System.currentTimeMillis().also { tick.hashCode() }
+                val mph = m.speedMps?.let { (it * 2.237f).toInt() } ?: 0
+                val (line, col) = when {
+                    m.paused -> ago(m.updatedMs) to Dim
+                    m.stale -> "Last seen ${ago(m.updatedMs)}" to Warn
+                    m.driving || mph >= 8 -> "Driving · $mph mph" to Brand
+                    m.sinceMs > 0 && now - m.sinceMs >= 2 * 60_000L -> "Here for ${stayText(now - m.sinceMs)} · since " +
+                        SimpleDateFormat("HH:mm", Locale.UK).format(Date(m.sinceMs)) to Dim
+                    else -> "Updated ${ago(m.updatedMs)}" to Dim
                 }
+                Text(line, color = col, fontSize = 13.sp, maxLines = 1)
             }
             if (!isMe && !m.paused && m.lat != null) {
-                FilledTonalButton(onGo, contentPadding = PaddingValues(horizontal = 12.dp)) {
-                    Icon(Icons.Default.Navigation, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Go")
+                Spacer(Modifier.width(8.dp))
+                Surface(shape = RoundedCornerShape(50), color = Brand, shadowElevation = 3.dp) {
+                    Row(Modifier.clickable { onGo() }.background(BrandBrush).padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Navigation, null, Modifier.size(17.dp), tint = Color.White)
+                        Spacer(Modifier.width(4.dp)); Text("Go", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
         if (expanded) {
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.padding(start = 66.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onHistory) { Icon(Icons.Default.History, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("History") }
-                OutlinedButton(onDrives) { Icon(Icons.Default.DirectionsCar, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Drives") }
+            Row(Modifier.padding(start = 70.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TintChip("History", Icons.Default.History, Brand, onHistory)
+                TintChip("Drives", Icons.Default.DirectionsCar, Brand, onDrives)
             }
         }
     }
-    HorizontalDivider(Modifier.padding(start = 86.dp), color = Color(0xFFEDEFF3))
+    }
 }
 
 @Composable

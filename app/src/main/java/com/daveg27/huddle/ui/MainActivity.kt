@@ -65,6 +65,12 @@ val Accent = Color(0xFFFF6A45)
 val Dim = Color(0xFF6B7280)
 val Good = Color(0xFF16A061)
 val Warn = Color(0xFFC27C0E)
+val Danger = Color(0xFFE5484D)
+/** Huddle's brand: a violet gradient for headers, buttons and highlights. */
+val Brand = Color(0xFF6D4AFF)
+val Brand2 = Color(0xFFA35CFF)
+val BrandSoft = Color(0xFFF0EBFF)
+val BrandBrush get() = androidx.compose.ui.graphics.Brush.linearGradient(listOf(Brand, Brand2))
 val Palette = listOf(0xFFFF7A59, 0xFF4FC3F7, 0xFF7CE08A, 0xFFFFC857, 0xFFB39DDB, 0xFFF06292, 0xFF4DB6AC, 0xFFFF8A65)
 
 fun colourFor(uid: String) = Palette[(uid.hashCode() and 0x7fffffff) % Palette.size]
@@ -80,7 +86,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         intent?.getStringExtra("focus")?.let { focusUid.value = it }
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = Accent, background = Bg, surface = Card, onPrimary = Color.White, onSurface = Ink, onBackground = Ink, surfaceVariant = Color(0xFFE9EBF0), secondaryContainer = Color(0xFFFFE3DA), onSecondaryContainer = Ink)) {
+            MaterialTheme(colorScheme = lightColorScheme(primary = Brand, background = Bg, surface = Card, onPrimary = Color.White, onSurface = Ink, onBackground = Ink, surfaceVariant = Color(0xFFE9EBF0), secondaryContainer = BrandSoft, onSecondaryContainer = Color(0xFF3A22B8))) {
                 Surface(Modifier.fillMaxSize(), color = Bg) { Root() }
             }
         }

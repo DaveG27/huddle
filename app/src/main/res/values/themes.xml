@@ -2,7 +2,7 @@
 <resources>
     <style name="Theme.Huddle" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>
-        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:statusBarColor">@color/brand</item>
         <item name="android:navigationBarColor">@color/bg</item>
     </style>
     <style name="WRow">
@@ -17,4 +17,5 @@
     </style>
     <color name="bg">#0E1116</color>
     <color name="accent">#FF7A59</color>
+    <color name="brand">#6D4AFF</color>
 </resources>
