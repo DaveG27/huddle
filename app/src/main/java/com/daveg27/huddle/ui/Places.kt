@@ -133,12 +133,16 @@ fun PlaceEditor(start: Place, close: () -> Unit) {
     var alerts by remember { mutableStateOf(start.alerts) }
     var center by remember { mutableStateOf(if (start.id.isBlank()) null else GeoPoint(start.lat, start.lon)) }
     var mapRef by remember { mutableStateOf<MapView?>(null) }
+    var target by remember { mutableStateOf<Pair<GeoPoint, Double>?>(null) }
+    val pref by HuddleMapPref.value.collectAsState()
+    val google = pref ?: com.daveg27.huddle.Store(ctx).googleMap
 
     LaunchedEffect(Unit) {
         if (start.id.isBlank()) {
             val l = try { LocationServices.getFusedLocationProviderClient(ctx).lastLocation.await() } catch (_: Exception) { null }
             val gp = if (l != null) GeoPoint(l.latitude, l.longitude) else GeoPoint(54.0, -2.5)
             mapRef?.controller?.setZoom(if (l != null) 17.0 else 6.0); mapRef?.controller?.setCenter(gp); center = gp
+            target = gp to (if (l != null) 17.0 else 6.0)
         }
     }
 
@@ -149,7 +153,12 @@ fun PlaceEditor(start: Place, close: () -> Unit) {
         }
         Text("Move the map so the pin is on the place", color = Dim, fontSize = 13.sp)
         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(18.dp))) {
-            AndroidView(factory = { c ->
+            if (google) GPlacePicker(
+                start = if (start.id.isNotBlank()) GeoPoint(start.lat, start.lon) else GeoPoint(54.0, -2.5),
+                startZoom = if (start.id.isNotBlank()) 17f else 5.5f,
+                center = center, radiusM = radius.toDouble(), target = target, modifier = Modifier.fillMaxSize(),
+                onCenter = { center = it })
+            else AndroidView(factory = { c ->
                 MapView(c).apply {
                     setTileSource(LightMap); isTilesScaledToDpi = true; softMap(this)
                     setMultiTouchControls(true)
@@ -172,7 +181,7 @@ fun PlaceEditor(start: Place, close: () -> Unit) {
                 }
                 map.invalidate()
             }, modifier = Modifier.fillMaxSize())
-            Icon(Icons.Default.Place, null, tint = Accent, modifier = Modifier.align(Alignment.Center).offset(y = (-18).dp).size(40.dp))
+            Icon(Icons.Default.Place, null, tint = Brand, modifier = Modifier.align(Alignment.Center).offset(y = (-18).dp).size(40.dp))
         }
         OutlinedTextField(name, { name = it.take(30) }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))

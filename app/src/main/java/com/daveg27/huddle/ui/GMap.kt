@@ -83,37 +83,13 @@ private fun GMap(
     val ctx = LocalContext.current
     val memo = remember { MapMemo() }
     val onPinNow by rememberUpdatedState(onPin)
-    val mapView = remember { MapsInitializer.initialize(ctx); MapView(ctx).apply { onCreate(null) } }
+    val mapView = rememberMapView()
     var gmap by remember { mutableStateOf<GoogleMap?>(null) }
     val camTick = remember { mutableStateOf(0) }
 
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val obs = LifecycleEventObserver { _, e ->
-            when (e) {
-                Lifecycle.Event.ON_START -> mapView.onStart()
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
-                else -> {}
-            }
-        }
-        lifecycle.addObserver(obs)
-        onDispose {
-            lifecycle.removeObserver(obs)
-            val s = lifecycle.currentState
-            if (s.isAtLeast(Lifecycle.State.RESUMED)) mapView.onPause()
-            if (s.isAtLeast(Lifecycle.State.STARTED)) mapView.onStop()
-            mapView.onDestroy()
-        }
-    }
     LaunchedEffect(mapView) {
         mapView.getMapAsync { m ->
-            runCatching { m.setMapStyle(MapStyleOptions(CLEAN_STYLE)) }
-            m.uiSettings.apply {
-                isMapToolbarEnabled = false; isZoomControlsEnabled = false; isCompassEnabled = false
-                isMyLocationButtonEnabled = false; isRotateGesturesEnabled = false; isTiltGesturesEnabled = false
-            }
+            m.huddleStyle()
             m.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(54.0, -2.5), 5.5f))
             m.setOnMarkerClickListener { mk -> (mk.tag as? String)?.let { onPinNow(it) }; true }
             m.setOnCameraMoveListener { camTick.value++ }
@@ -187,6 +163,77 @@ private fun EdgeLayer(m: GoogleMap, mapView: MapView, pins: List<Pin>, bottomPad
             }
         }
     }
+}
+
+/** A Google MapView that follows the screen's lifecycle (start/resume/pause/stop/destroy). */
+@Composable
+fun rememberMapView(): MapView {
+    val ctx = LocalContext.current
+    val mapView = remember { MapsInitializer.initialize(ctx); MapView(ctx).apply { onCreate(null) } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(obs)
+        onDispose {
+            lifecycle.removeObserver(obs)
+            val s = lifecycle.currentState
+            if (s.isAtLeast(Lifecycle.State.RESUMED)) mapView.onPause()
+            if (s.isAtLeast(Lifecycle.State.STARTED)) mapView.onStop()
+            mapView.onDestroy()
+        }
+    }
+    return mapView
+}
+
+/** Clean Life360-style look and no extra buttons. */
+fun GoogleMap.huddleStyle() {
+    runCatching { setMapStyle(MapStyleOptions(CLEAN_STYLE)) }
+    uiSettings.apply {
+        isMapToolbarEnabled = false; isZoomControlsEnabled = false; isCompassEnabled = false
+        isMyLocationButtonEnabled = false; isRotateGesturesEnabled = false; isTiltGesturesEnabled = false
+    }
+}
+
+/**
+ * Google map for choosing a place: the pin stays in the middle, you move the map under it.
+ * Reports the centre via [onCenter]; flies to [target] whenever it changes.
+ */
+@Composable
+fun GPlacePicker(start: GeoPoint, startZoom: Float, center: GeoPoint?, radiusM: Double, target: Pair<GeoPoint, Double>?,
+                 modifier: Modifier, onCenter: (GeoPoint) -> Unit) {
+    val mapView = rememberMapView()
+    var gmap by remember { mutableStateOf<GoogleMap?>(null) }
+    val onCenterNow by rememberUpdatedState(onCenter)
+    LaunchedEffect(mapView) {
+        mapView.getMapAsync { m ->
+            m.huddleStyle()
+            m.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(start.latitude, start.longitude), startZoom))
+            val report = { val t = m.cameraPosition.target; onCenterNow(GeoPoint(t.latitude, t.longitude)) }
+            m.setOnCameraMoveListener { report() }
+            m.setOnCameraIdleListener { report() }
+            gmap = m
+        }
+    }
+    LaunchedEffect(gmap, target) {
+        val m = gmap ?: return@LaunchedEffect; val t = target ?: return@LaunchedEffect
+        m.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(t.first.latitude, t.first.longitude), t.second.toFloat()))
+    }
+    AndroidView(factory = { mapView }, modifier = modifier, update = { _ ->
+        val m = gmap ?: return@AndroidView
+        m.clear()
+        center?.let { c ->
+            m.addCircle(CircleOptions().center(LatLng(c.latitude, c.longitude)).radius(radiusM)
+                .fillColor(0x336D4AFF).strokeColor(0xFF6D4AFF.toInt()).strokeWidth(5f))
+        }
+    })
 }
 
 @Composable
