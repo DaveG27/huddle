@@ -34,7 +34,9 @@ import org.osmdroid.views.overlay.Polyline
  * [badge] a small emoji at the pin's corner (e.g. a car while driving).
  */
 data class Pin(val key: String, val lat: Double, val lon: Double, val label: String, val colour: Long, val stale: Boolean,
-               val photo: String = "", val caption: Pair<String, String>? = null, val badge: String = "", val big: Boolean = false)
+               val photo: String = "", val caption: Pair<String, String>? = null, val badge: String = "", val big: Boolean = false,
+               /** walk / run / cycle / drive: shown as a little animated chip on the pin. [frame] = animation step 0-3. */
+               val moving: String = "", val frame: Int = 0)
 data class Zone(val lat: Double, val lon: Double, val radiusM: Int, val name: String)
 
 /** Free OpenStreetMap street map (no key). [softMap] tones it down to a clean, light look. */
@@ -82,7 +84,7 @@ fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
     val bubH = 44 * d
     val gap = if (cap == null) 0f else 6 * d
 
-    val w = (pad + av + gap + bubW + pad).toInt()
+    val w = (pad + av + gap + bubW + pad + 8 * d).toInt()
     val h = (pad + av + tip + pad).toInt()
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
@@ -119,6 +121,19 @@ fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
         c.drawCircle(bx, by, br, white)
         val t = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12 * d; textAlign = Paint.Align.CENTER }
         c.drawText(p.badge, bx, by - (t.descent() + t.ascent()) / 2, t)
+    }
+
+    // walking / driving chip at the top right, gently swinging (Life360-style)
+    val em = when (p.moving) { "walk" -> "🚶"; "run" -> "🏃"; "cycle" -> "🚴"; "drive" -> "🚗"; else -> "" }
+    if (em.isNotBlank()) {
+        val cr = 13 * d; val ccx = cx + av * 0.40f; val ccy = pad + av * 0.12f
+        c.drawCircle(ccx, ccy, cr, white)
+        val ang = floatArrayOf(-12f, 0f, 12f, 0f)[p.frame % 4]
+        val bob = floatArrayOf(0f, -1.5f, 0f, -1.5f)[p.frame % 4] * d
+        val t = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 15 * d; textAlign = Paint.Align.CENTER }
+        c.save(); c.rotate(ang, ccx, ccy + bob)
+        c.drawText(em, ccx, ccy + bob - (t.descent() + t.ascent()) / 2, t)
+        c.restore()
     }
 
     // caption bubble

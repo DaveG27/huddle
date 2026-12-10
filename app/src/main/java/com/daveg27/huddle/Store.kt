@@ -43,6 +43,10 @@ class Store(ctx: Context) {
     var lowBattSent: Boolean get() = bool("lowb", false); set(v) = put("lowb", v)
     /** Google Maps (true) or the free OpenStreetMap (false) for the family map. */
     var googleMap: Boolean get() = bool("gmap", true); set(v) = put("gmap", v)
+    /** Walking / driving etc from the motion sensors, and when it was last seen. */
+    var activity: String get() = str("activity"); set(v) = put("activity", v)
+    var askedActivity: Boolean get() = bool("asked_act", false); set(v) = put("asked_act", v)
+    var activityAt: Long get() = p.getLong("activityAt", 0L); set(v) = p.edit().putLong("activityAt", v).apply()
     var lastPrune: Long get() = p.getLong("prune", 0L); set(v) = p.edit().putLong("prune", v).apply()
 
     var tripAlerts: Boolean get() = bool("a_trip", true); set(v) = put("a_trip", v)

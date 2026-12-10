@@ -104,6 +104,18 @@ fun Home(onLeft: () -> Unit) {
     var tab by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
+    // walking / driving etc needs the "Physical activity" permission (once)
+    val actLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) com.daveg27.huddle.Moving.start(ctx)
+    }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 29 && !com.daveg27.huddle.Moving.allowed(ctx) && !store.askedActivity) {
+            store.askedActivity = true
+            actLauncher.launch(android.Manifest.permission.ACTIVITY_RECOGNITION)
+        }
+    }
+
     DisposableEffect(Unit) {
         val regs = mutableListOf<ListenerRegistration>()
         val job = scope.launch {
@@ -185,13 +197,31 @@ fun stayText(ms: Long): String {
 }
 
 /** The bubble beside a person's pin. */
+/** walk / run / cycle / drive, or "" when still or not known. From their motion sensors, else their speed. */
+fun Member.moving(): String {
+    if (paused || stale || lat == null) return ""
+    val mph = (speedMps ?: 0f) * 2.237f
+    val fresh = System.currentTimeMillis() - updatedMs < 10 * 60_000L
+    return when {
+        fresh && activity.isNotBlank() && activity != com.daveg27.huddle.Moving.STILL -> activity
+        driving || mph >= 15 -> com.daveg27.huddle.Moving.DRIVE
+        fresh && activity == com.daveg27.huddle.Moving.STILL -> ""
+        mph in 1.5f..7f -> com.daveg27.huddle.Moving.WALK
+        else -> ""
+    }
+}
+
+fun movingEmoji(a: String) = when (a) { "walk" -> "🚶"; "run" -> "🏃"; "cycle" -> "🚴"; "drive" -> "🚗"; else -> "" }
+fun movingLabel(a: String) = when (a) { "walk" -> "Walking"; "run" -> "Running"; "cycle" -> "Cycling"; "drive" -> "Driving"; else -> "" }
+
 fun Member.caption(): Pair<String, String>? {
     val now = System.currentTimeMillis()
     val mph = speedMps?.let { (it * 2.237f).toInt() } ?: 0
+    val mv = moving()
     return when {
         paused || lat == null -> null
         stale -> "Last seen" to ago(updatedMs)
-        driving || mph >= 8 -> "Driving" to (if (mph >= 5) "$mph mph" else "now")
+        mv.isNotBlank() -> movingLabel(mv) to (if (mph >= 1) "$mph mph" else "now")
         sinceMs > 0 && now - sinceMs >= 2 * 60_000L -> "Here for" to stayText(now - sinceMs)
         sinceMs > 0 -> "Here" to "just arrived"
         else -> "Updated" to ago(updatedMs)
@@ -200,7 +230,6 @@ fun Member.caption(): Pair<String, String>? {
 
 fun Member.badge(): String = when {
     paused || stale -> ""
-    driving -> "🚗"
     (battery ?: 100) <= 15 && !charging -> "🪫"
     else -> ""
 }
@@ -390,7 +419,7 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                     // caption bubbles: the selected person, or everyone when the family is small
                     val showCap = isSel || (selected == null && sorted.size <= 3)
                     Pin(it.uid, it.lat!!, it.lon!!, it.label(), it.colourValue(), it.stale, it.photo,
-                        if (showCap) it.caption() else null, it.badge(), big = isSel)
+                        if (showCap) it.caption() else null, it.badge(), big = isSel, moving = it.moving())
                 }
             HuddleMap(pins, Modifier.fillMaxSize(),
                 line = history.map { GeoPoint(it.second, it.third) },
@@ -504,7 +533,7 @@ fun MemberRow(m: Member, isMe: Boolean, place: String?, tick: Int, expanded: Boo
                 val (line, col) = when {
                     m.paused -> ago(m.updatedMs) to Dim
                     m.stale -> "Last seen ${ago(m.updatedMs)}" to Warn
-                    m.driving || mph >= 8 -> "Driving · $mph mph" to Brand
+                    m.moving().isNotBlank() -> "${movingEmoji(m.moving())} ${movingLabel(m.moving())}" + (if (mph >= 1) " · $mph mph" else "") to Brand
                     m.sinceMs > 0 && now - m.sinceMs >= 2 * 60_000L -> "Here for ${stayText(now - m.sinceMs)} · since " +
                         SimpleDateFormat("HH:mm", Locale.UK).format(Date(m.sinceMs)) to Dim
                     else -> "Updated ${ago(m.updatedMs)}" to Dim

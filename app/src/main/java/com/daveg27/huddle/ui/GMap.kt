@@ -87,6 +87,17 @@ private fun GMap(
     var gmap by remember { mutableStateOf<GoogleMap?>(null) }
     val camTick = remember { mutableStateOf(0) }
     val idleTick = remember { mutableStateOf(0) }
+    val markers = remember { mutableMapOf<String, Pair<com.google.android.gms.maps.model.Marker, Pin>>() }
+    // animate the walking / driving chips: swap between 4 frames
+    LaunchedEffect(gmap) {
+        if (gmap == null) return@LaunchedEffect
+        var f = 0
+        while (true) {
+            kotlinx.coroutines.delay(320); f = (f + 1) % 4
+            for ((mk, p) in markers.values.toList()) if (p.moving.isNotBlank())
+                runCatching { mk.setIcon(BitmapDescriptorFactory.fromBitmap(cachedIcon(ctx, p.copy(frame = f)).bitmap)) }
+        }
+    }
 
     LaunchedEffect(mapView) {
         mapView.getMapAsync { m ->
@@ -104,7 +115,7 @@ private fun GMap(
             val m = gmap ?: return@AndroidView
             idleTick.value.hashCode()   // re-spread overlapping pins whenever the map settles
             val spread = spreadPins(pins, m, mapView, ctx.resources.displayMetrics.density)
-            m.clear()
+            m.clear(); markers.clear()
             for (z in zones) m.addCircle(CircleOptions().center(LatLng(z.lat, z.lon)).radius(z.radiusM.toDouble())
                 .fillColor(0x226D4AFF).strokeColor(0x996D4AFF.toInt()).strokeWidth(4f))
             if (line.size >= 2) m.addPolyline(PolylineOptions().addAll(line.map { LatLng(it.latitude, it.longitude) })
@@ -113,10 +124,10 @@ private fun GMap(
             for (p in pins.sortedBy { it.big }) {
                 val ll = LatLng(p.lat, p.lon); pts += ll
                 val shownAt = spread[p.key] ?: ll
-                val icon = pinIcon(ctx, p)
+                val icon = cachedIcon(ctx, p)
                 val (ax, ay) = anchorFor(ctx, p, icon)
                 m.addMarker(MarkerOptions().position(shownAt).icon(BitmapDescriptorFactory.fromBitmap(icon.bitmap))
-                    .anchor(ax, ay).zIndex(if (p.big) 2f else 1f))?.tag = p.key
+                    .anchor(ax, ay).zIndex(if (p.big) 2f else 1f))?.let { mk -> mk.tag = p.key; markers[p.key] = mk to p }
             }
             pts += line.map { LatLng(it.latitude, it.longitude) }
             // the sheet covers the bottom: keep the map's centre and fits in the part you can see
@@ -223,6 +234,10 @@ fun rememberMapView(): MapView {
     }
     return mapView
 }
+
+private val iconCache = android.util.LruCache<Pin, android.graphics.drawable.BitmapDrawable>(48)
+/** Pin pictures are re-used (the animation asks for the same few frames over and over). */
+fun cachedIcon(ctx: android.content.Context, p: Pin) = iconCache.get(p) ?: pinIcon(ctx, p).also { iconCache.put(p, it) }
 
 /** Clean Life360-style look and no extra buttons. */
 fun GoogleMap.huddleStyle() {

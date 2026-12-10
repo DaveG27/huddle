@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" />
 
     <queries>
         <package android:name="com.daveg.apex" />
@@ -55,6 +57,7 @@
             android:exported="false"
             android:foregroundServiceType="location" />
 
+        <receiver android:name=".ActivityReceiver" android:exported="false" />
         <receiver
             android:name=".BootReceiver"
             android:exported="true">

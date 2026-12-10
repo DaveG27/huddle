@@ -134,6 +134,7 @@ class LocationService : Service(), SensorEventListener {
             main.post(heartbeat)
             main.post(tripCheck)
             listenFamily()
+            Moving.start(this)
         }
         return START_STICKY
     }
@@ -543,6 +544,7 @@ class LocationService : Service(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        Moving.stop(this)
         running = false
         if (tripOn) endTrip()
         stopSensor()
