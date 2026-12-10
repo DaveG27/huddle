@@ -193,8 +193,10 @@ class LocationService : Service(), SensorEventListener {
 
         val p = lastSent
         val since = System.currentTimeMillis() - lastSentAt
-        val far = p == null || p.distanceTo(l) >= 40f
-        if ((far && since >= 15_000L) || since > 4 * 60_000L) send(l)
+        // while travelling, update every ~5 s (so the family sees a smooth glide along the road)
+        val far = p == null || p.distanceTo(l) >= (if (fast) 20f else 40f)
+        val gap = if (fast) 5_000L else 15_000L
+        if ((far && since >= gap) || since > 4 * 60_000L) send(l)
     }
 
     private fun send(l: Location) {

@@ -221,7 +221,7 @@ fun Member.caption(): Pair<String, String>? {
     return when {
         paused || lat == null -> null
         stale -> "Last seen" to ago(updatedMs)
-        mv.isNotBlank() -> movingLabel(mv) to (if (mph >= 1) "$mph mph" else "now")
+        mv.isNotBlank() -> movingLabel(mv) to "$mph mph"
         sinceMs > 0 && now - sinceMs >= 2 * 60_000L -> "Here for" to stayText(now - sinceMs)
         sinceMs > 0 -> "Here" to "just arrived"
         else -> "Updated" to ago(updatedMs)
@@ -417,7 +417,7 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                 .map {
                     val isSel = it.uid == selected
                     // caption bubbles: the selected person, or everyone when the family is small
-                    val showCap = isSel || (selected == null && sorted.size <= 3)
+                    val showCap = isSel || (selected == null && sorted.size <= 3) || it.moving().isNotBlank()
                     Pin(it.uid, it.lat!!, it.lon!!, it.label(), it.colourValue(), it.stale, it.photo,
                         if (showCap) it.caption() else null, it.badge(), big = isSel, moving = it.moving())
                 }

@@ -87,17 +87,9 @@ private fun GMap(
     var gmap by remember { mutableStateOf<GoogleMap?>(null) }
     val camTick = remember { mutableStateOf(0) }
     val idleTick = remember { mutableStateOf(0) }
-    val markers = remember { mutableMapOf<String, Pair<com.google.android.gms.maps.model.Marker, Pin>>() }
-    // animate the walking / driving chips: swap between 4 frames
-    LaunchedEffect(gmap) {
-        if (gmap == null) return@LaunchedEffect
-        var f = 0
-        while (true) {
-            kotlinx.coroutines.delay(320); f = (f + 1) % 4
-            for ((mk, p) in markers.values.toList()) if (p.moving.isNotBlank())
-                runCatching { mk.setIcon(BitmapDescriptorFactory.fromBitmap(cachedIcon(ctx, p.copy(frame = f)).bitmap)) }
-        }
-    }
+    // markers stay on the map between updates so they can glide to each new position
+    val live = remember { LiveMarkers() }
+    DisposableEffect(Unit) { onDispose { live.anims.values.forEach { it.cancel() } } }
 
     LaunchedEffect(mapView) {
         mapView.getMapAsync { m ->
@@ -115,19 +107,36 @@ private fun GMap(
             val m = gmap ?: return@AndroidView
             idleTick.value.hashCode()   // re-spread overlapping pins whenever the map settles
             val spread = spreadPins(pins, m, mapView, ctx.resources.displayMetrics.density)
-            m.clear(); markers.clear()
+            live.circles.forEach { it.remove() }; live.circles.clear()
+            live.lines.forEach { it.remove() }; live.lines.clear()
             for (z in zones) m.addCircle(CircleOptions().center(LatLng(z.lat, z.lon)).radius(z.radiusM.toDouble())
-                .fillColor(0x226D4AFF).strokeColor(0x996D4AFF.toInt()).strokeWidth(4f))
+                .fillColor(0x226D4AFF).strokeColor(0x996D4AFF.toInt()).strokeWidth(4f))?.let { live.circles += it }
             if (line.size >= 2) m.addPolyline(PolylineOptions().addAll(line.map { LatLng(it.latitude, it.longitude) })
-                .color(0xFF6D4AFF.toInt()).width(12f))
+                .color(0xFF6D4AFF.toInt()).width(12f))?.let { live.lines += it }
             val pts = mutableListOf<LatLng>()
-            for (p in pins.sortedBy { it.big }) {
+            val keys = pins.map { it.key }.toSet()
+            for (k in live.markers.keys.filter { it !in keys }) {
+                live.anims.remove(k)?.cancel(); live.markers.remove(k)?.first?.remove(); live.lastMove.remove(k)
+            }
+            for (p in pins) {
                 val ll = LatLng(p.lat, p.lon); pts += ll
                 val shownAt = spread[p.key] ?: ll
                 val icon = cachedIcon(ctx, p)
                 val (ax, ay) = anchorFor(ctx, p, icon)
-                m.addMarker(MarkerOptions().position(shownAt).icon(BitmapDescriptorFactory.fromBitmap(icon.bitmap))
-                    .anchor(ax, ay).zIndex(if (p.big) 2f else 1f))?.let { mk -> mk.tag = p.key; markers[p.key] = mk to p }
+                val old = live.markers[p.key]
+                if (old == null) {
+                    m.addMarker(MarkerOptions().position(shownAt).icon(BitmapDescriptorFactory.fromBitmap(icon.bitmap))
+                        .anchor(ax, ay).zIndex(if (p.big) 2f else 1f))?.let { mk ->
+                        mk.tag = p.key; live.markers[p.key] = mk to p; live.lastMove[p.key] = System.currentTimeMillis()
+                    }
+                    continue
+                }
+                val (mk, before) = old
+                if (before.copy(lat = 0.0, lon = 0.0) != p.copy(lat = 0.0, lon = 0.0)) {
+                    runCatching { mk.setIcon(BitmapDescriptorFactory.fromBitmap(icon.bitmap)); mk.setAnchor(ax, ay); mk.zIndex = if (p.big) 2f else 1f }
+                }
+                live.markers[p.key] = mk to p
+                glide(live, p.key, mk, shownAt, moved = before.lat != p.lat || before.lon != p.lon)
             }
             pts += line.map { LatLng(it.latitude, it.longitude) }
             // the sheet covers the bottom: keep the map's centre and fits in the part you can see
@@ -155,6 +164,40 @@ private fun GMap(
         // Life360-style: anyone off the screen sits as a small photo on the nearest edge; tap to fly there
         val m = gmap
         if (edgePins && m != null) EdgeLayer(m, mapView, pins, bottomPadPx, camTick) { onPinNow(it) }
+    }
+}
+
+private class LiveMarkers {
+    val markers = mutableMapOf<String, Pair<com.google.android.gms.maps.model.Marker, Pin>>()
+    val anims = mutableMapOf<String, android.animation.ValueAnimator>()
+    val lastMove = mutableMapOf<String, Long>()
+    val circles = mutableListOf<com.google.android.gms.maps.model.Circle>()
+    val lines = mutableListOf<com.google.android.gms.maps.model.Polyline>()
+}
+
+/**
+ * Slide a pin smoothly to its new spot instead of jumping. A real move takes about as long as the
+ * gap between their updates, so a moving car keeps rolling along the road until the next fix arrives.
+ * Big jumps (first fix after a long gap) just snap.
+ */
+private fun glide(live: LiveMarkers, key: String, mk: com.google.android.gms.maps.model.Marker, to: LatLng, moved: Boolean) {
+    val from = runCatching { mk.position }.getOrNull() ?: return
+    if (from.latitude == to.latitude && from.longitude == to.longitude) return
+    val now = System.currentTimeMillis()
+    val gap = now - (live.lastMove[key] ?: now)
+    if (moved) live.lastMove[key] = now
+    val distM = FloatArray(1).also { android.location.Location.distanceBetween(from.latitude, from.longitude, to.latitude, to.longitude, it) }[0]
+    live.anims.remove(key)?.cancel()
+    if (distM > 3000f) { runCatching { mk.position = to }; return }
+    val dur = if (moved) gap.coerceIn(800L, 8000L) else 350L
+    live.anims[key] = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = dur
+        interpolator = android.view.animation.LinearInterpolator()
+        addUpdateListener { va ->
+            val f = va.animatedFraction.toDouble()
+            runCatching { mk.position = LatLng(from.latitude + (to.latitude - from.latitude) * f, from.longitude + (to.longitude - from.longitude) * f) }
+        }
+        start()
     }
 }
 

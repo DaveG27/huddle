@@ -80,7 +80,12 @@ fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
     val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12.5f * d; color = 0xFF6B7280.toInt() }
     val bold = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 15f * d; color = 0xFF15171C.toInt(); typeface = Typeface.DEFAULT_BOLD }
     val cap = p.caption
-    val bubW = if (cap == null) 0f else maxOf(small.measureText(cap.first), bold.measureText(cap.second)) + 28 * d
+    val em = when (p.moving) { "walk" -> "🚶"; "run" -> "🏃"; "cycle" -> "🚴"; "drive" -> "🚗"; else -> "" }
+    val emPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 20f * d }
+    // moving: a one-line pill with the icon and speed; otherwise the two-line "Here for" bubble
+    val pill = cap != null && em.isNotBlank()
+    val bubW = if (cap == null) 0f else if (pill) emPaint.measureText(em) + 10 * d + bold.measureText(cap.second) + 26 * d
+        else maxOf(small.measureText(cap.first), bold.measureText(cap.second)) + 28 * d
     val bubH = 44 * d
     val gap = if (cap == null) 0f else 6 * d
 
@@ -123,25 +128,20 @@ fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
         c.drawText(p.badge, bx, by - (t.descent() + t.ascent()) / 2, t)
     }
 
-    // walking / driving chip at the top right, gently swinging (Life360-style)
-    val em = when (p.moving) { "walk" -> "🚶"; "run" -> "🏃"; "cycle" -> "🚴"; "drive" -> "🚗"; else -> "" }
-    if (em.isNotBlank()) {
-        val cr = 13 * d; val ccx = cx + av * 0.40f; val ccy = pad + av * 0.12f
-        c.drawCircle(ccx, ccy, cr, white)
-        val ang = floatArrayOf(-12f, 0f, 12f, 0f)[p.frame % 4]
-        val bob = floatArrayOf(0f, -1.5f, 0f, -1.5f)[p.frame % 4] * d
-        val t = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 15 * d; textAlign = Paint.Align.CENTER }
-        c.save(); c.rotate(ang, ccx, ccy + bob)
-        c.drawText(em, ccx, ccy + bob - (t.descent() + t.ascent()) / 2, t)
-        c.restore()
-    }
-
     // caption bubble
     if (cap != null) {
         val left = pad + av + gap; val top = cy - bubH / 2 - 6 * d
-        c.drawRoundRect(RectF(left, top, left + bubW, top + bubH), 14 * d, 14 * d, white)
-        c.drawText(cap.first, left + 14 * d, top + 17 * d, small)
-        c.drawText(cap.second, left + 14 * d, top + 35 * d, bold)
+        if (pill) {
+            val ph = 36 * d; val pt = cy - ph / 2 - 10 * d
+            c.drawRoundRect(RectF(left, pt, left + bubW, pt + ph), ph / 2, ph / 2, white)
+            val mid = pt + ph / 2
+            c.drawText(em, left + 13 * d, mid - (emPaint.descent() + emPaint.ascent()) / 2, emPaint)
+            c.drawText(cap.second, left + 13 * d + emPaint.measureText(em) + 10 * d, mid - (bold.descent() + bold.ascent()) / 2, bold)
+        } else {
+            c.drawRoundRect(RectF(left, top, left + bubW, top + bubH), 14 * d, 14 * d, white)
+            c.drawText(cap.first, left + 14 * d, top + 17 * d, small)
+            c.drawText(cap.second, left + 14 * d, top + 35 * d, bold)
+        }
     }
     return BitmapDrawable(ctx.resources, bmp).also { it.setBounds(0, 0, w, h) }
 }
