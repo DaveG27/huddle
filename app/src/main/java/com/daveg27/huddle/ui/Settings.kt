@@ -177,7 +177,7 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
         Section("Map") {
             var gmap by remember { mutableStateOf(store.googleMap) }
             ToggleRow("Google Maps", "The clean Google map. Turn off to use the free OpenStreetMap instead (if the map ever shows blank).", gmap) {
-                gmap = it; store.googleMap = it; HuddleMapPref.value = it
+                gmap = it; store.googleMap = it; HuddleMapPref.value.value = it
             }
         }
 
