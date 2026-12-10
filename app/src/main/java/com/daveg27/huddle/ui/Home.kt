@@ -34,6 +34,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import com.daveg27.huddle.Cloud
 import com.daveg27.huddle.FamilyEvent
 import com.daveg27.huddle.Geo
@@ -91,6 +92,8 @@ class HomeState {
     var driverUid by mutableStateOf<String?>(null)
     /** Map tab with the sheet pulled away: hide the tab bar too for a full-screen map. */
     var fullMap by mutableStateOf(false)
+    /** Measured height of the tab bar (80dp until measured). */
+    var barPx by mutableStateOf((80 * android.content.res.Resources.getSystem().displayMetrics.density).toInt())
 }
 
 @Composable
@@ -119,24 +122,29 @@ fun Home(onLeft: () -> Unit) {
     val focus by MainActivity.focusUid.collectAsState()
     LaunchedEffect(focus) { if (focus != null) tab = 0 }
 
-    Scaffold(containerColor = Bg, bottomBar = {
-        androidx.compose.animation.AnimatedVisibility(visible = !(tab == 0 && st.fullMap),
-            enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut()) {
-        NavigationBar(containerColor = Card, tonalElevation = 0.dp) {
-            val items = listOf("Map" to Icons.Default.Map, "Places" to Icons.Default.Place, "Driving" to Icons.Default.DirectionsCar, "Settings" to Icons.Default.Settings)
-            items.forEachIndexed { i, (label, icon) ->
-                NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, label) }, label = { Text(label) })
-            }
-        }
-        }
-    }) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
+    // The tab bar floats over the screen rather than taking space from it. On the Map tab the map
+    // and sheet always fill the whole screen, so hiding the bar never resizes the sheet - resizing
+    // it mid-drag is what made the pulled-down sheet spring back up.
+    Box(Modifier.fillMaxSize().background(Bg)) {
+        val barH = with(LocalDensity.current) { st.barPx.toDp() }
+        Box(Modifier.fillMaxSize().padding(bottom = if (tab == 0) 0.dp else barH)) {
             when (tab) {
                 0 -> MapTab(st, onDrives = { st.driverUid = it; tab = 2 })
                 1 -> PlacesTab(st)
                 2 -> DrivingTab(st)
                 3 -> SettingsTab(st, onLeft)
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(visible = !(tab == 0 && st.fullMap),
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut()) {
+            NavigationBar(containerColor = Card, tonalElevation = 0.dp,
+                modifier = Modifier.onSizeChanged { if (it.height > 0) st.barPx = it.height }) {
+                val items = listOf("Map" to Icons.Default.Map, "Places" to Icons.Default.Place, "Driving" to Icons.Default.DirectionsCar, "Settings" to Icons.Default.Settings)
+                items.forEachIndexed { i, (label, icon) ->
+                    NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, label) }, label = { Text(label) })
+                }
             }
         }
     }
@@ -235,7 +243,9 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
     val sorted = remember(st.members, nowTick) { st.members.sortedWith(compareBy<Member> { it.uid != me }.thenByDescending { it.updatedMs }) }
     val sel = sorted.firstOrNull { it.uid == selected }
 
-    val peek = 300.dp
+    // the tab bar floats over the bottom of the map, so the sheet peeks up past it
+    val barH = with(density) { st.barPx.toDp() }
+    val peek = 300.dp + barH
     val peekPx = with(density) { peek.roundToPx() }
     // the sheet can be dragged up (everyone), or right down out of the way for a full map
     val sheet = rememberBottomSheetScaffoldState(bottomSheetState = rememberStandardBottomSheetState(
@@ -287,7 +297,7 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                 if (historyDay != null && sel != null) {
                     HistoryBar(sel.name, historyDay!!, history, onDay = { historyDay = it }, onClose = { historyDay = null; fitKey++ })
                 }
-                LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp + barH)) {
                     if (sorted.size <= 1) item {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                             Text("Just you so far", color = Ink, fontWeight = FontWeight.SemiBold)
