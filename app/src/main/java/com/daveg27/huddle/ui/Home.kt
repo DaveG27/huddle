@@ -89,6 +89,8 @@ class HomeState {
     var error by mutableStateOf<String?>(null)
     var familyTick by mutableStateOf(0)
     var driverUid by mutableStateOf<String?>(null)
+    /** Map tab with the sheet pulled away: hide the tab bar too for a full-screen map. */
+    var fullMap by mutableStateOf(false)
 }
 
 @Composable
@@ -118,11 +120,15 @@ fun Home(onLeft: () -> Unit) {
     LaunchedEffect(focus) { if (focus != null) tab = 0 }
 
     Scaffold(containerColor = Bg, bottomBar = {
+        androidx.compose.animation.AnimatedVisibility(visible = !(tab == 0 && st.fullMap),
+            enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut()) {
         NavigationBar(containerColor = Card, tonalElevation = 0.dp) {
             val items = listOf("Map" to Icons.Default.Map, "Places" to Icons.Default.Place, "Driving" to Icons.Default.DirectionsCar, "Settings" to Icons.Default.Settings)
             items.forEachIndexed { i, (label, icon) ->
                 NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, label) }, label = { Text(label) })
             }
+        }
         }
     }) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
@@ -235,6 +241,8 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
     val sheet = rememberBottomSheetScaffoldState(bottomSheetState = rememberStandardBottomSheetState(
         initialValue = SheetValue.PartiallyExpanded, skipHiddenState = false))
     val hidden = sheet.bottomSheetState.targetValue == SheetValue.Hidden
+    LaunchedEffect(hidden) { st.fullMap = hidden }
+    DisposableEffect(Unit) { onDispose { st.fullMap = false } }
     val above = if (hidden) 20.dp else peek + 14.dp
 
     BottomSheetScaffold(

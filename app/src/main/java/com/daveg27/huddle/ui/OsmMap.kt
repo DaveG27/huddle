@@ -42,11 +42,12 @@ val LightMap = XYTileSource("OsmStandard", 0, 19, 256, ".png", arrayOf("https://
 
 /** Soften the busy OSM colours: less saturation, a little lighter - calmer, Life360-like. */
 fun softMap(map: MapView) {
-    val sat = android.graphics.ColorMatrix().apply { setSaturation(0.55f) }
+    // a touch calmer than raw OSM but still with life: most of the colour, slightly more contrast
+    val sat = android.graphics.ColorMatrix().apply { setSaturation(0.85f) }
     val lift = android.graphics.ColorMatrix(floatArrayOf(
-        0.92f, 0f, 0f, 0f, 22f,
-        0f, 0.92f, 0f, 0f, 22f,
-        0f, 0f, 0.92f, 0f, 24f,
+        1.06f, 0f, 0f, 0f, -6f,
+        0f, 1.06f, 0f, 0f, -6f,
+        0f, 0f, 1.06f, 0f, -4f,
         0f, 0f, 0f, 1f, 0f))
     sat.postConcat(lift)
     map.overlayManager.tilesOverlay.setColorFilter(android.graphics.ColorMatrixColorFilter(sat))
