@@ -231,7 +231,11 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
 
     val peek = 300.dp
     val peekPx = with(density) { peek.roundToPx() }
-    val sheet = rememberBottomSheetScaffoldState(bottomSheetState = rememberStandardBottomSheetState(initialValue = SheetValue.PartiallyExpanded))
+    // the sheet can be dragged up (everyone), or right down out of the way for a full map
+    val sheet = rememberBottomSheetScaffoldState(bottomSheetState = rememberStandardBottomSheetState(
+        initialValue = SheetValue.PartiallyExpanded, skipHiddenState = false))
+    val hidden = sheet.bottomSheetState.targetValue == SheetValue.Hidden
+    val above = if (hidden) 20.dp else peek + 14.dp
 
     BottomSheetScaffold(
         scaffoldState = sheet,
@@ -311,22 +315,30 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                 fitKey = fitKey + (if (pins.isEmpty()) 0 else 1000),
                 focus = sel?.let { m -> if (m.lat != null && m.lon != null && historyDay == null) GeoPoint(m.lat, m.lon) else null },
                 focusKey = if (sel != null && historyDay == null) "${sel.uid}-$focusKey" else null,
-                bottomPadPx = peekPx,
+                bottomPadPx = if (hidden) 0 else peekPx,
                 onPin = { selected = it; focusKey++ })
 
-            // top: alerts + message
-            Column(Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // top: alerts
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp)) {
                 RoundButton(Icons.Default.Notifications, "Recent alerts") { showAlerts = true }
-                RoundButton(Icons.Default.ChatBubbleOutline, "Message the family") { showMsg = true }
+            }
+            // sheet pulled right down: a pill to bring it back
+            if (hidden) Surface(shape = RoundedCornerShape(26.dp), color = Card, shadowElevation = 6.dp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp).clickable { scope.launch { sheet.bottomSheetState.partialExpand() } }) {
+                Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.KeyboardArrowUp, null, tint = Ink)
+                    Spacer(Modifier.width(6.dp))
+                    Text("${store.familyName.ifBlank { "Family" }} · ${sorted.size}", color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
             }
             // right, above the sheet: show me / show everyone
-            Column(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = peek + 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = if (hidden) 84.dp else above), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 RoundButton(Icons.Default.MyLocation, "Show me") { if (me != null) { selected = me; historyDay = null; focusKey++ } }
                 RoundButton(Icons.Default.Groups, "Show everyone") { selected = null; historyDay = null; fitKey++ }
             }
             // left, above the sheet: SOS
             Surface(shape = RoundedCornerShape(26.dp), color = Card, shadowElevation = 6.dp,
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = peek + 14.dp).clickable { showSos = true }) {
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = if (hidden) 84.dp else above).clickable { showSos = true }) {
                 Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Warning, null, tint = Color(0xFFD32F2F), modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(8.dp))

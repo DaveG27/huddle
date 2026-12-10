@@ -137,7 +137,7 @@ private fun anchorFor(ctx: Context, p: Pin, icon: BitmapDrawable): Pair<Float, F
     return ((4 * d + av / 2) / icon.bitmap.width) to ((4 * d + av + 9 * d) / icon.bitmap.height)
 }
 
-private class MapMemo { var fitted: Any? = Any(); var focused: Any? = null }
+private class MapMemo { var fitted: Any? = Any(); var focused: Any? = null; var offset = -1 }
 
 /**
  * Full-screen light map with family pins, optional route line and place circles.
@@ -194,21 +194,29 @@ fun OsmMap(
             })
         }
         pts += line
-        val padB = bottomPadPx
+        // keep the centre in the part of the map the sheet doesn't cover
+        if (memo.offset != bottomPadPx) { memo.offset = bottomPadPx; map.setMapCenterOffset(0, -bottomPadPx / 2) }
         if (focus != null && focusKey != null && memo.focused != focusKey) {
             memo.focused = focusKey; memo.fitted = fitKey
             map.controller.animateTo(focus, 16.0, 600L)
-            // nudge up so the pin isn't hidden behind the sheet
-            if (padB > 0) map.postDelayed({ map.scrollBy(0, padB / 2) }, 650)
         } else if (memo.fitted != fitKey && pts.isNotEmpty()) {
             memo.fitted = fitKey
-            map.post {
-                if (pts.size == 1) { map.controller.setZoom(15.0); map.controller.setCenter(pts[0]); if (padB > 0) map.scrollBy(0, padB / 2) }
+            lateinit var fit: () -> Unit
+            fit = fit@{
+                // not laid out yet: try again shortly (fitting a 0-height map lands somewhere random)
+                if (map.width == 0 || map.height == 0) { map.postDelayed({ fit() }, 250); return@fit }
+                if (pts.size == 1) { map.controller.setZoom(15.0); map.controller.setCenter(pts[0]) }
                 else runCatching {
-                    map.zoomToBoundingBox(BoundingBox.fromGeoPoints(pts).increaseByScale(1.5f), false, 80)
-                    if (padB > 0) map.scrollBy(0, padB / 2)
+                    // fit into the visible area: grow the box downwards by the share of the map the sheet hides
+                    val bb = BoundingBox.fromGeoPoints(pts)
+                    val hideFrac = if (map.height > 0) bottomPadPx.toDouble() / map.height else 0.0
+                    val extra = (bb.latNorth - bb.latSouth) * hideFrac / (1 - hideFrac).coerceAtLeast(0.3)
+                    val box = BoundingBox(bb.latNorth, bb.lonEast, bb.latSouth - extra, bb.lonWest).increaseByScale(1.5f)
+                    map.zoomToBoundingBox(box, false, 80)
+                    map.controller.setCenter(GeoPoint((bb.latNorth + bb.latSouth) / 2, (bb.lonEast + bb.lonWest) / 2))
                 }
             }
+            map.post { fit() }
         }
         map.invalidate()
     }, modifier = modifier)
