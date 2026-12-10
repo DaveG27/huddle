@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -117,7 +118,7 @@ fun Home(onLeft: () -> Unit) {
     LaunchedEffect(focus) { if (focus != null) tab = 0 }
 
     Scaffold(containerColor = Bg, bottomBar = {
-        NavigationBar(containerColor = Card) {
+        NavigationBar(containerColor = Card, tonalElevation = 0.dp) {
             val items = listOf("Map" to Icons.Default.Map, "Places" to Icons.Default.Place, "Driving" to Icons.Default.DirectionsCar, "Settings" to Icons.Default.Settings)
             items.forEachIndexed { i, (label, icon) ->
                 NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, label) }, label = { Text(label) })
@@ -228,7 +229,7 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
     val sorted = remember(st.members, nowTick) { st.members.sortedWith(compareBy<Member> { it.uid != me }.thenByDescending { it.updatedMs }) }
     val sel = sorted.firstOrNull { it.uid == selected }
 
-    val peek = 230.dp
+    val peek = 300.dp
     val peekPx = with(density) { peek.roundToPx() }
     val sheet = rememberBottomSheetScaffoldState(bottomSheetState = rememberStandardBottomSheetState(initialValue = SheetValue.PartiallyExpanded))
 
@@ -237,6 +238,7 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
         sheetPeekHeight = peek,
         sheetContainerColor = Card,
         sheetShadowElevation = 10.dp,
+        sheetTonalElevation = 0.dp,
         sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
         containerColor = Bg,
         sheetContent = {
@@ -251,8 +253,8 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                             Icon(Icons.Default.PersonAdd, "Invite", tint = Ink, modifier = Modifier.size(18.dp))
                         }
                     }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Switch(sharing, { on ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Switch(sharing, modifier = Modifier.scale(0.85f), onCheckedChange = { on ->
                             sharing = on; store.sharing = on
                             if (on) LocationService.startIfNeeded(ctx) else { Cloud.upload(ctx, null, paused = true); LocationService.stop(ctx) }
                         })

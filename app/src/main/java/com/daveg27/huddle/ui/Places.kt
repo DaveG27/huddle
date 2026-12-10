@@ -151,7 +151,7 @@ fun PlaceEditor(start: Place, close: () -> Unit) {
         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(18.dp))) {
             AndroidView(factory = { c ->
                 MapView(c).apply {
-                    setTileSource(LightMap); isTilesScaledToDpi = true
+                    setTileSource(LightMap); isTilesScaledToDpi = true; softMap(this)
                     setMultiTouchControls(true)
                     zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                     if (start.id.isNotBlank()) { controller.setZoom(17.0); controller.setCenter(GeoPoint(start.lat, start.lon)) }

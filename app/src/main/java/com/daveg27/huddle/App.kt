@@ -11,7 +11,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Configuration.getInstance().apply {
-            userAgentValue = packageName
+            userAgentValue = "Huddle/${BuildConfig.VERSION_NAME} (+https://github.com/DaveG27/huddle)"
             osmdroidBasePath = cacheDir
             osmdroidTileCache = cacheDir.resolve("tiles")
         }

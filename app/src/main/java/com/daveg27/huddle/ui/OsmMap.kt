@@ -37,11 +37,20 @@ data class Pin(val key: String, val lat: Double, val lon: Double, val label: Str
                val photo: String = "", val caption: Pair<String, String>? = null, val badge: String = "", val big: Boolean = false)
 data class Zone(val lat: Double, val lon: Double, val radiusM: Int, val name: String)
 
-/** Clean light street map (CARTO Voyager, high-resolution tiles). */
-val LightMap = XYTileSource("CartoVoyager", 0, 20, 256, "@2x.png",
-    arrayOf("https://a.basemaps.cartocdn.com/rastertiles/voyager/", "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
-        "https://c.basemaps.cartocdn.com/rastertiles/voyager/", "https://d.basemaps.cartocdn.com/rastertiles/voyager/"),
-    "© OpenStreetMap contributors © CARTO")
+/** Free OpenStreetMap street map (no key). [softMap] tones it down to a clean, light look. */
+val LightMap = XYTileSource("OsmStandard", 0, 19, 256, ".png", arrayOf("https://tile.openstreetmap.org/"), "© OpenStreetMap contributors")
+
+/** Soften the busy OSM colours: less saturation, a little lighter - calmer, Life360-like. */
+fun softMap(map: MapView) {
+    val sat = android.graphics.ColorMatrix().apply { setSaturation(0.55f) }
+    val lift = android.graphics.ColorMatrix(floatArrayOf(
+        0.92f, 0f, 0f, 0f, 22f,
+        0f, 0.92f, 0f, 0f, 22f,
+        0f, 0f, 0.92f, 0f, 24f,
+        0f, 0f, 0f, 1f, 0f))
+    sat.postConcat(lift)
+    map.overlayManager.tilesOverlay.setColorFilter(android.graphics.ColorMatrixColorFilter(sat))
+}
 
 private val photoCache = LruCache<Int, Bitmap>(24)
 
@@ -154,6 +163,7 @@ fun OsmMap(
         MapView(c).apply {
             setTileSource(LightMap)
             isTilesScaledToDpi = true
+            softMap(this)
             setMultiTouchControls(true)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
             controller.setZoom(6.0); controller.setCenter(GeoPoint(54.0, -2.5))
