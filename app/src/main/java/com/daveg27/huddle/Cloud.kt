@@ -140,6 +140,102 @@ object Cloud {
 
     suspend fun signIn(): String = auth.currentUser?.uid ?: auth.signInAnonymously().await().user!!.uid
 
+    // ---------- Google account ----------
+    /** True while this phone is only a "guest" (anonymous) account: lose the phone, lose your place. */
+    val isGuest: Boolean get() = auth.currentUser?.isAnonymous != false
+    val email: String? get() = auth.currentUser?.email
+
+    /** The web client ID that google-services.json carries once Google sign-in is switched on in Firebase. */
+    private fun webClientId(ctx: Context): String? {
+        val id = ctx.resources.getIdentifier("default_web_client_id", "string", ctx.packageName)
+        return if (id != 0) ctx.getString(id) else null
+    }
+
+    /**
+     * Sign in with Google. A guest on this phone is upgraded in place (same account, nothing moves).
+     * If that Google account was already used with Huddle (new or reset phone), we switch to it and
+     * bring back its family. Returns null when done, "" if cancelled, or a message.
+     */
+    suspend fun googleSignIn(act: android.app.Activity): String? {
+        val cid = webClientId(act) ?: return "Google sign-in isn't switched on yet. (Firebase setup needed.)"
+        val opt = com.google.android.libraries.identity.googleid.GetGoogleIdOption.Builder()
+            .setServerClientId(cid).setFilterByAuthorizedAccounts(false).setAutoSelectEnabled(false).build()
+        val req = androidx.credentials.GetCredentialRequest.Builder().addCredentialOption(opt).build()
+        val res = try {
+            androidx.credentials.CredentialManager.create(act).getCredential(act, req)
+        } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
+            return ""
+        } catch (e: androidx.credentials.exceptions.NoCredentialException) {
+            return "No Google account found on this phone. Add one in Android Settings › Accounts."
+        } catch (e: Exception) {
+            return "Couldn't sign in: ${e.message}"
+        }
+        val cr = res.credential
+        if (cr !is androidx.credentials.CustomCredential ||
+            cr.type != com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
+            return "That type of account isn't supported."
+        val token = com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.createFrom(cr.data).idToken
+        val cred = com.google.firebase.auth.GoogleAuthProvider.getCredential(token, null)
+        return try {
+            val cur = auth.currentUser
+            if (cur != null && cur.isAnonymous) {
+                try {
+                    cur.linkWithCredential(cred).await()
+                    saveAccount(act)
+                    return null
+                } catch (e: com.google.firebase.auth.FirebaseAuthUserCollisionException) {
+                    // this Google account already has Huddle: switch to it below
+                }
+            }
+            val s = Store(act)
+            val oldUid = auth.currentUser?.uid
+            if (s.inFamily && oldUid != null) runCatching { fam(act).collection("members").document(oldUid).delete().await() }
+            auth.signInWithCredential(cred).await()
+            restoreAccount(act)
+            null
+        } catch (e: Exception) {
+            "Couldn't sign in: ${e.message}"
+        }
+    }
+
+    /** Remember which family this account is in, so a new phone can find it again. */
+    suspend fun saveAccount(ctx: Context) {
+        val uid = myUid ?: return
+        val s = Store(ctx)
+        runCatching {
+            db.collection("users").document(uid).set(mapOf("familyId" to s.familyId, "name" to s.name,
+                "email" to (email ?: ""), "updated" to FieldValue.serverTimestamp()), SetOptions.merge()).await()
+        }
+    }
+
+    /** After signing in on a new phone: put you back in your family (or re-join this phone's family with its code). */
+    private suspend fun restoreAccount(ctx: Context) {
+        val uid = myUid ?: return
+        val s = Store(ctx)
+        val fid = runCatching { db.collection("users").document(uid).get().await().getString("familyId") }.getOrNull()
+        if (!fid.isNullOrBlank()) {
+            val ok = runCatching {
+                val m = db.collection("families").document(fid).collection("members").document(uid).get().await()
+                if (!m.exists()) return@runCatching false
+                val f = db.collection("families").document(fid).get().await()
+                s.leaveFamily()
+                s.familyId = fid
+                s.familyName = f.getString("name") ?: "Family"
+                s.owner = f.getString("owner") ?: ""
+                s.code = f.getString("code") ?: ""
+                m.getString("name")?.takeIf { it.isNotBlank() }?.let { s.name = it }
+                s.sharing = true
+                true
+            }.getOrDefault(false)
+            if (ok) return
+        }
+        if (s.inFamily && s.code.isNotBlank()) {
+            val code = s.code
+            s.leaveFamily()
+            joinFamily(ctx, code, s.name)
+        } else saveAccount(ctx)
+    }
+
     private const val CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     private fun newCode() = (1..6).map { CODE_CHARS.random() }.joinToString("")
 
@@ -158,6 +254,7 @@ object Cloud {
         db.collection("codes").document(code).set(mapOf("family" to fam.id)).await()
         fam.update("code", code).await()
         Store(ctx).apply { familyId = fam.id; this.familyName = familyName; this.code = code; name = myName; owner = uid; sharing = true }
+        saveAccount(ctx)
     }
 
     /** Returns null when joined, or a message explaining what went wrong. */
@@ -171,6 +268,7 @@ object Cloud {
         catch (e: Exception) { return "You can't join this family (the owner may have removed you)." }
         val f = fam.get().await()
         Store(ctx).apply { familyId = fid; familyName = f.getString("name") ?: "Family"; owner = f.getString("owner") ?: ""; this.code = code; name = myName; sharing = true }
+        saveAccount(ctx)
         return null
     }
 
@@ -179,6 +277,7 @@ object Cloud {
         val uid = myUid
         if (s.inFamily && uid != null) runCatching { fam(ctx).collection("members").document(uid).delete().await() }
         s.leaveFamily()
+        saveAccount(ctx)
     }
 
     private fun memberBase(ctx: Context, name: String): Map<String, Any?> {

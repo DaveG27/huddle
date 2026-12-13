@@ -30,6 +30,13 @@ jobs:
         run: |
           if [ -n "$KS" ]; then echo "$KS" | base64 -d > huddle.keystore; else echo "::warning::HUDDLE_KEYSTORE secret missing - APK will not be signed for updates"; fi
 
+      # Prints the key's fingerprints: paste the SHA-1 into Firebase (Project settings › Your apps › Add fingerprint)
+      - name: Signing key fingerprints
+        env:
+          HUDDLE_KEY_PASS: ${{ secrets.HUDDLE_KEY_PASS }}
+        run: |
+          if [ -f huddle.keystore ]; then keytool -list -v -keystore huddle.keystore -alias huddle -storepass "${HUDDLE_KEY_PASS:-huddlekey}" | grep -E "SHA1|SHA256" | sed 's/^/::notice::/' ; fi
+
       - name: Check Firebase file
         run: |
           if [ ! -f app/google-services.json ]; then echo "::error::app/google-services.json is missing - download it from Firebase and add it"; exit 1; fi

@@ -69,6 +69,11 @@ dependencies {
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
 
+    // Sign in with Google (keeps your place in the family if you change or reset your phone)
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+
     // Battery-friendly location
     implementation("com.google.android.gms:play-services-location:21.3.0")
 

@@ -93,6 +93,31 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Settings", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp, top = 4.dp))
 
+        Section("Account") {
+            var guest by remember { mutableStateOf(Cloud.isGuest) }
+            var acct by remember { mutableStateOf(Cloud.email) }
+            var busy by remember { mutableStateOf(false) }
+            var msg by remember { mutableStateOf<String?>(null) }
+            if (guest) {
+                Text("You're using Huddle as a guest. Sign in with Google so you keep your place in the family if you change or reset your phone.",
+                    color = Dim, fontSize = 14.sp)
+                Button({
+                    val act = ctx as? android.app.Activity ?: return@Button
+                    busy = true; msg = null
+                    scope.launch {
+                        val r = Cloud.googleSignIn(act)
+                        busy = false
+                        guest = Cloud.isGuest; acct = Cloud.email
+                        msg = if (r == null) "Signed in - you're all set" else r.ifBlank { null }
+                    }
+                }, enabled = !busy, shape = RoundedCornerShape(12.dp)) { Text(if (busy) "Signing in…" else "Sign in with Google") }
+            } else {
+                Text("Signed in with Google" + (acct?.let { " as $it" } ?: ""), color = Ink, fontSize = 15.sp)
+                Text("Your place in the family is safe if you change or reset your phone - just sign in again.", color = Dim, fontSize = 13.sp)
+            }
+            msg?.let { Text(it, color = Accent, fontSize = 13.sp) }
+        }
+
         Section("You") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val pbmp = remember(photo) { photoBitmap(photo)?.asImageBitmap() }

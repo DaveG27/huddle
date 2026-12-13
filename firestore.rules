@@ -11,6 +11,11 @@ service cloud.firestore {
     function mine() { return request.resource.data.uid == request.auth.uid; }
     function wasMine() { return resource.data.uid == request.auth.uid; }
 
+    // Which family each Google account is in (so a new phone can find it again)
+    match /users/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
     match /codes/{code} {
       allow get: if signedIn();
       allow create: if signedIn()

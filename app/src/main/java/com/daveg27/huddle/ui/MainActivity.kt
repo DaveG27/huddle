@@ -159,6 +159,22 @@ fun Onboarding(done: () -> Unit) {
             0 -> {
                 BigButton("Start a new family", enabled = name.isNotBlank()) { mode = 1 }
                 BigButton("Join with a code", enabled = name.isNotBlank(), outline = true) { mode = 2 }
+                // New or reset phone: get your family back with your Google account
+                TextButton({
+                    val act = ctx as? android.app.Activity ?: return@TextButton
+                    busy = true; error = null
+                    scope.launch {
+                        val msg = Cloud.googleSignIn(act)
+                        busy = false
+                        when {
+                            msg == null && Store(ctx).inFamily -> done()
+                            msg == null -> error = "Signed in. No family on this account yet - start or join one above."
+                            !msg.isNullOrBlank() -> error = msg
+                        }
+                    }
+                }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (busy) "Signing in…" else "Used Huddle before? Sign in with Google", fontSize = 15.sp)
+                }
             }
             1 -> {
                 OutlinedTextField(family, { family = it.take(24) }, Modifier.fillMaxWidth(), label = { Text("Family name (e.g. The Gs)") }, singleLine = true,
