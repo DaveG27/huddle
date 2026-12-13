@@ -12,7 +12,12 @@
           "package_name": "com.daveg27.huddle"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "777996604587-4c72gp94e6ep31qv3ttfp58f6q2ofuvn.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyBLg64ThTIq3E9CkpMlzmJbiO-Ee_0yAyQ"
@@ -20,7 +25,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "777996604587-4c72gp94e6ep31qv3ttfp58f6q2ofuvn.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
