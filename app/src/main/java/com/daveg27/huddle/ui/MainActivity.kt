@@ -80,11 +80,22 @@ class MainActivity : ComponentActivity() {
         val resumes = MutableStateFlow(0)
         /** Member to show when opened from an alert. */
         val focusUid = MutableStateFlow<String?>(null)
+        /** Family code from an invite link, waiting to be used. */
+        val inviteCode = MutableStateFlow<String?>(null)
+
+        fun readInvite(i: Intent?) {
+            val u = i?.data ?: return
+            if (u.scheme == "huddle" && u.host == "join") {
+                u.getQueryParameter("c")?.uppercase()?.filter { it.isLetterOrDigit() }?.take(6)
+                    ?.takeIf { it.length == 6 }?.let { inviteCode.value = it }
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         intent?.getStringExtra("focus")?.let { focusUid.value = it }
+        readInvite(intent)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Brand, background = Bg, surface = Card, onPrimary = Color.White, onSurface = Ink, onBackground = Ink, surfaceVariant = Color(0xFFE9EBF0), secondaryContainer = BrandSoft, onSecondaryContainer = Color(0xFF3A22B8))) {
                 Surface(Modifier.fillMaxSize(), color = Bg) { Root() }
@@ -95,6 +106,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra("focus")?.let { focusUid.value = it }
+        readInvite(intent)
     }
 
     override fun onResume() {
@@ -117,6 +129,15 @@ fun Root() {
     var skipSetup by remember { mutableStateOf(false) }
     val perms = remember(tick, inFamily) { LocationService.hasLocation(ctx) && hasBackground(ctx) && (batteryFree(ctx) || store.askedBattery) }
 
+    val invite by MainActivity.inviteCode.collectAsState()
+    if (inFamily && invite != null) {
+        val same = invite == store.code
+        AlertDialog(onDismissRequest = { MainActivity.inviteCode.value = null },
+            title = { Text(if (same) "You're already in" else "Already in a family") },
+            text = { Text(if (same) "You're already a member of ${store.familyName}." else
+                "You're in ${store.familyName}. To join a different family, leave this one first (Settings › Leave family), then open the invite link again.") },
+            confirmButton = { TextButton({ MainActivity.inviteCode.value = null }) { Text("OK") } })
+    }
     when {
         !inFamily -> Onboarding { inFamily = true; LocationService.startIfNeeded(ctx) }
         !perms && !skipSetup -> PermissionSetup(tick) { skipSetup = true; LocationService.startIfNeeded(ctx) }
@@ -148,6 +169,10 @@ fun Onboarding(done: () -> Unit) {
     var code by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val invite by MainActivity.inviteCode.collectAsState()
+    LaunchedEffect(invite) {
+        invite?.let { code = it; mode = 2; MainActivity.inviteCode.value = null }
+    }
 
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Spacer(Modifier.height(24.dp))
@@ -268,7 +293,8 @@ fun Step(n: Int, title: String, body: String, done: Boolean, enabled: Boolean = 
 @Composable
 fun InviteDialog(family: String, code: String, close: () -> Unit) {
     val ctx = LocalContext.current
-    val msg = "Join $family on Huddle so we can see each other on the map.\n\n1. Install Huddle: https://github.com/DaveG27/huddle/releases/latest\n2. Choose \"Join with a code\" and enter: $code"
+    val link = "https://daveg27.github.io/huddle/join.html?c=$code&f=" + Uri.encode(family)
+    val msg = "Join $family on Huddle so we can see each other on the map.\n\nTap to join: $link\n\n(Or install Huddle, choose \"Join with a code\" and enter $code)"
     AlertDialog(onDismissRequest = close,
         title = { Text("Invite to $family") },
         text = {
@@ -276,7 +302,7 @@ fun InviteDialog(family: String, code: String, close: () -> Unit) {
                 Text("Family code", color = Dim)
                 Text(code.chunked(3).joinToString(" "), fontSize = 40.sp, fontWeight = FontWeight.Bold, color = Accent, letterSpacing = 4.sp)
                 Spacer(Modifier.height(8.dp))
-                Text("They install Huddle, tap \"Join with a code\" and type this in.", color = Dim, fontSize = 14.sp)
+                Text("Send them the invite link: one tap installs Huddle (if needed) and fills in the code.", color = Dim, fontSize = 14.sp)
             }
         },
         confirmButton = { TextButton({

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join my family on Huddle</title>
+<meta property="og:title" content="Join my family on Huddle">
+<meta property="og:description" content="See each other on the map, get arrive/leave alerts, and get there with Zipvia.">
+<style>
+  :root { --brand:#6D4AFF; --brand2:#A35CFF; --ink:#15171C; --dim:#6B7280; --bg:#F3F4F7; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; min-height:100%; background:var(--bg); color:var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { background: linear-gradient(135deg, var(--brand), var(--brand2)); color:#fff;
+    padding: 40px 24px 64px; text-align:center; }
+  header .logo { font-size: 15px; letter-spacing: .14em; text-transform: uppercase; opacity:.85; font-weight:700; }
+  header h1 { margin: 14px 0 6px; font-size: 28px; line-height:1.2; }
+  header p { margin:0; opacity:.9; font-size:16px; }
+  main { max-width: 440px; margin: -40px auto 0; padding: 0 16px 40px; }
+  .card { background:#fff; border-radius:20px; padding:22px; box-shadow:0 8px 30px rgba(20,20,40,.10); }
+  .label { color:var(--dim); font-size:14px; text-align:center; }
+  .code { font-size:40px; font-weight:800; letter-spacing:.18em; text-align:center; color:var(--brand); margin:6px 0 18px; }
+  .btn { display:block; width:100%; text-align:center; text-decoration:none; font-weight:700; font-size:17px;
+    padding:16px; border-radius:14px; margin-top:12px; }
+  .primary { background: linear-gradient(135deg, var(--brand), var(--brand2)); color:#fff; }
+  .secondary { background:#F0EBFF; color:#3A22B8; }
+  ol { color:var(--dim); font-size:14px; line-height:1.6; padding-left:20px; margin:18px 0 0; }
+  .note { color:var(--dim); font-size:13px; text-align:center; margin-top:18px; }
+  .bad { text-align:center; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Huddle</div>
+  <h1 id="title">Join the family on Huddle</h1>
+  <p>See each other on the map, and get there with Zipvia.</p>
+</header>
+<main>
+  <div class="card" id="card">
+    <div class="label">Family code</div>
+    <div class="code" id="code">------</div>
+    <a class="btn primary" id="open" href="#">Open in Huddle</a>
+    <a class="btn secondary" id="get" href="https://github.com/DaveG27/huddle/releases/latest/download/Huddle.apk">Don't have Huddle? Download it</a>
+    <ol>
+      <li>Don't have it yet? Tap <b>Download</b>, then open the file to install Huddle (allow installs from your browser if asked).</li>
+      <li>Come back to this page and tap <b>Open in Huddle</b>: the code is filled in for you.</li>
+      <li>Type your name and tap <b>Join family</b>.</li>
+    </ol>
+  </div>
+  <p class="note">Huddle is for Android phones. Your location is only ever shared with your family, and you can pause it any time.</p>
+</main>
+<script>
+  const q = new URLSearchParams(location.search);
+  const code = (q.get("c") || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+  const fam = (q.get("f") || "").slice(0, 40);
+  const card = document.getElementById("card");
+  if (code.length !== 6) {
+    card.innerHTML = '<p class="bad">This invite link looks incomplete. Ask the person who invited you to send it again.</p>';
+  } else {
+    document.getElementById("code").textContent = code.slice(0, 3) + " " + code.slice(3);
+    if (fam) document.getElementById("title").textContent = "Join " + fam + " on Huddle";
+    const apk = document.getElementById("get").href;
+    const isAndroid = /Android/i.test(navigator.userAgent);
+    // Android: an intent link opens Huddle if installed, otherwise falls back to the download
+    const open = document.getElementById("open");
+    open.href = isAndroid
+      ? "intent://join?c=" + code + "#Intent;scheme=huddle;package=com.daveg27.huddle;S.browser_fallback_url=" + encodeURIComponent(apk) + ";end"
+      : "huddle://join?c=" + code;
+    if (!isAndroid) {
+      document.querySelector(".note").textContent = "Open this link on an Android phone to join. Huddle isn't available for iPhone yet.";
+    }
+  }
+</script>
+</body>
+</html>

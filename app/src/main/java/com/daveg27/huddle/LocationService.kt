@@ -51,6 +51,8 @@ class LocationService : Service(), SensorEventListener {
         const val ACTION_TEST_CRASH = "crash_test"
         const val ACTION_FALSE_ALARM = "crash_false"
         @Volatile var running = false
+        /** The running service (same process), so the motion sensor can wake it from its resting mode. */
+        @Volatile var live: LocationService? = null
         /** When the crash countdown ends (0 = none). Read by the crash screen. */
         @Volatile var crashDeadline = 0L
 
@@ -81,6 +83,10 @@ class LocationService : Service(), SensorEventListener {
     private var lastHistAt = 0L
     private var lastFix: Location? = null
     private var fast = false
+    // Resting mode: when you've stayed put for a while, ask for far fewer, cheaper fixes
+    private var still = false
+    private var anchor: Location? = null
+    private var anchorAt = System.currentTimeMillis()
     private val startedAt = System.currentTimeMillis()
     private var places: List<Place> = emptyList()
     private val regs = mutableListOf<ListenerRegistration>()
@@ -126,6 +132,7 @@ class LocationService : Service(), SensorEventListener {
         } catch (e: Exception) {
             stopSelf(); return START_NOT_STICKY
         }
+        live = this
         if (!running) {
             running = true
             places = Place.listFromJson(store.placesJson)
@@ -163,15 +170,35 @@ class LocationService : Service(), SensorEventListener {
             .build()
     }
 
+    /** Phone battery low and not charging: go easier on GPS. */
+    private fun saver(): Boolean { val (pct, charging) = Cloud.battery(this); return pct != null && pct <= 20 && !charging }
+
+    /**
+     * Three speeds:
+     *  driving  - GPS every 5 s (10 s when the battery is low) for a smooth glide on the family map
+     *  normal   - wifi/cell-based, about every 2 minutes or 40 m
+     *  resting  - stayed in one spot 5+ minutes: about every 5 minutes or 75 m (wakes as soon as you move)
+     */
     @SuppressLint("MissingPermission")
-    private fun request(fast: Boolean) {
+    private fun request(fast: Boolean, rest: Boolean = false) {
         this.fast = fast
+        this.still = rest && !fast
         try { fused.removeLocationUpdates(callback) } catch (_: Exception) { }
-        val req = if (fast)
-            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L).setMinUpdateIntervalMillis(3_000L).build()
-        else
-            LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 120_000L).setMinUpdateIntervalMillis(30_000L).setMinUpdateDistanceMeters(40f).build()
+        val low = saver()
+        val req = when {
+            fast -> if (low) LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 10_000L).setMinUpdateIntervalMillis(6_000L).build()
+                    else LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L).setMinUpdateIntervalMillis(3_000L).build()
+            still -> LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, if (low) 600_000L else 300_000L)
+                    .setMinUpdateIntervalMillis(120_000L).setMinUpdateDistanceMeters(75f).build()
+            else -> LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, if (low) 180_000L else 120_000L)
+                    .setMinUpdateIntervalMillis(30_000L).setMinUpdateDistanceMeters(40f).build()
+        }
         try { fused.requestLocationUpdates(req, callback, Looper.getMainLooper()) } catch (_: Exception) { }
+    }
+
+    /** The motion sensor says you've started moving: leave resting mode straight away. */
+    fun wake() = main.post {
+        if (still) { anchorAt = System.currentTimeMillis(); request(fast = false) }
     }
 
     private fun speedOf(prev: Location?, l: Location): Float {
@@ -187,8 +214,14 @@ class LocationService : Service(), SensorEventListener {
         lastFix = l
         trackTrip(prev, l, spd)
         // Fast, accurate updates while travelling; slow and battery-friendly otherwise
+        val now = System.currentTimeMillis()
+        val a = anchor
+        if (a == null || l.distanceTo(a) > 75f) { anchor = l; anchorAt = now }
         val wantFast = tripOn || spd > 5f
-        if (wantFast != fast) request(wantFast)
+        val stillFor = now - anchorAt
+        val wantRest = !wantFast && spd < 1f &&
+            (stillFor > 5 * 60_000L || (Moving.current(this) == Moving.STILL && stillFor > 2 * 60_000L))
+        if (wantFast != fast || (!wantFast && wantRest != still)) request(wantFast, wantRest)
         checkPlaces(l)
 
         val p = lastSent
@@ -196,7 +229,8 @@ class LocationService : Service(), SensorEventListener {
         // while travelling, update every ~5 s (so the family sees a smooth glide along the road)
         val far = p == null || p.distanceTo(l) >= (if (fast) 20f else 40f)
         val gap = if (fast) 5_000L else 15_000L
-        if ((far && since >= gap) || since > 4 * 60_000L) send(l)
+        // resting: the 10-minute heartbeat keeps "last seen" fresh, no need to send every fix
+        if ((far && since >= gap) || since > (if (still) 10 else 4) * 60_000L) send(l)
     }
 
     private fun send(l: Location) {
@@ -546,6 +580,7 @@ class LocationService : Service(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        if (live === this) live = null
         Moving.stop(this)
         running = false
         if (tripOn) endTrip()
