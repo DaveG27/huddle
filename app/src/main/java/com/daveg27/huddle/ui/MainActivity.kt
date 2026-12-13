@@ -293,7 +293,8 @@ fun PermissionSetup(tick: Int, skip: () -> Unit) {
         Step(3, "Don't let battery saver stop it", "Samsung phones otherwise put Huddle to sleep. Tap Allow.", batt, enabled = fg) {
             store.askedBattery = true
             try {
-                ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
+                if (com.daveg27.huddle.BuildConfig.PLAY) ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                else ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
             } catch (_: Exception) {
                 ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }

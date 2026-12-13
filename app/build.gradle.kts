@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "com.daveg27.huddle"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.daveg27.huddle"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 36
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "1.0.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
     }
@@ -32,6 +32,14 @@ android {
             isMinifyEnabled = false
             if (ks.exists()) signingConfig = signingConfigs.getByName("huddle")
         }
+    }
+
+    // side = the APK you install yourself (in-app updater, extra alarm/battery permissions)
+    // play = the Google Play bundle (Play does the updates; only permissions Play allows)
+    flavorDimensions += "dist"
+    productFlavors {
+        create("side") { dimension = "dist"; buildConfigField("boolean", "PLAY", "false") }
+        create("play") { dimension = "dist"; buildConfigField("boolean", "PLAY", "true") }
     }
 
     compileOptions {

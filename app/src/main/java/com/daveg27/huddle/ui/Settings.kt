@@ -247,8 +247,26 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
 
         Section("App") {
             Text("Huddle ${BuildConfig.VERSION_NAME}", color = Ink)
-            OutlinedButton({ showUpdate = true }) { Text("Check for update") }
+            if (!com.daveg27.huddle.BuildConfig.PLAY) OutlinedButton({ showUpdate = true }) { Text("Check for update") }
+            else Text("Updates come from Google Play", color = Dim, fontSize = 13.sp)
             OutlinedButton({ showLeave = true }) { Text("Leave family", color = Accent) }
+            var showDelete by remember { mutableStateOf(false) }
+            var deleting by remember { mutableStateOf(false) }
+            TextButton({ showDelete = true }) { Text("Delete my account and data", color = Dim) }
+            if (showDelete) AlertDialog(onDismissRequest = { if (!deleting) showDelete = false },
+                title = { Text("Delete your account?") },
+                text = { Text("This removes you from the family and permanently deletes your location history, drives, alerts and profile from Huddle's servers. It can't be undone." +
+                    (if (isOwner) "\n\nYou're the family's owner: the family carries on for everyone else." else "")) },
+                confirmButton = { TextButton({
+                    deleting = true
+                    scope.launch {
+                        val msg = Cloud.deleteAccount(ctx)
+                        deleting = false; showDelete = false
+                        saved = msg ?: "Your account and data have been deleted"
+                        if (msg == null) onLeft()
+                    }
+                }, enabled = !deleting) { Text(if (deleting) "Deleting…" else "Delete everything", color = Accent) } },
+                dismissButton = { TextButton({ showDelete = false }, enabled = !deleting) { Text("Cancel") } })
         }
         Spacer(Modifier.height(20.dp))
     }

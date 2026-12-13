@@ -365,6 +365,33 @@ object Cloud {
         return code
     }
 
+    /**
+     * Deletes everything this person has put on the server (Play requires this), then the account itself.
+     * Returns null when done, or a message.
+     */
+    suspend fun deleteAccount(ctx: Context): String? {
+        val s = Store(ctx)
+        val uid = myUid ?: return "You're not signed in."
+        return try {
+            LocationService.stop(ctx)
+            if (s.inFamily) {
+                val f = fam(ctx)
+                for (col in listOf("events", "trips", "history")) runCatching {
+                    f.collection(col).whereEqualTo("uid", uid).get().await().documents.forEach { it.reference.delete().await() }
+                }
+                runCatching { f.collection("members").document(uid).delete().await() }
+            }
+            if (s.shareToken.isNotBlank()) runCatching { db.collection("shares").document(s.shareToken).delete().await() }
+            runCatching { db.collection("users").document(uid).delete().await() }
+            s.leaveFamily(); s.sharing = false
+            // removing the sign-in itself; if Google wants a fresh sign-in first, just sign out (the data is already gone)
+            try { auth.currentUser?.delete()?.await() } catch (e: Exception) { auth.signOut() }
+            null
+        } catch (e: Exception) {
+            "Couldn't finish deleting: ${e.message}. Try again, or email davegatrell@gmail.com."
+        }
+    }
+
     suspend fun leaveFamily(ctx: Context) {
         val s = Store(ctx)
         val uid = myUid
