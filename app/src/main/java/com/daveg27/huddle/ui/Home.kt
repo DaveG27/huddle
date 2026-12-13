@@ -102,6 +102,8 @@ fun Home(onLeft: () -> Unit) {
     val store = remember { Store(ctx) }
     val st = remember { HomeState().apply { members = Member.listFromJson(store.membersJson); places = Place.listFromJson(store.placesJson) } }
     var tab by remember { mutableStateOf(0) }
+    val wantTab by MainActivity.openTab.collectAsState()
+    LaunchedEffect(wantTab) { wantTab?.let { tab = it; MainActivity.openTab.value = null } }
     val scope = rememberCoroutineScope()
 
     // walking / driving etc needs the "Physical activity" permission (once)

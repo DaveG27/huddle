@@ -8,6 +8,8 @@ service cloud.firestore {
     function isOwner(fid) {
       return signedIn() && get(/databases/$(database)/documents/families/$(fid)).data.owner == request.auth.uid;
     }
+    function fam(fid) { return get(/databases/$(database)/documents/families/$(fid)); }
+    function removedUser(fid, uid) { return exists(/databases/$(database)/documents/families/$(fid)/removed/$(uid)); }
     function mine() { return request.resource.data.uid == request.auth.uid; }
     function wasMine() { return resource.data.uid == request.auth.uid; }
 
@@ -20,6 +22,9 @@ service cloud.firestore {
       allow get: if signedIn();
       allow create: if signedIn()
         && get(/databases/$(database)/documents/families/$(request.resource.data.family)).data.owner == request.auth.uid;
+      // the owner retires an old code when making a new one
+      allow delete: if signedIn()
+        && get(/databases/$(database)/documents/families/$(resource.data.family)).data.owner == request.auth.uid;
     }
 
     // Temporary live links for people outside the family: readable by anyone with the link until it ends
@@ -33,12 +38,27 @@ service cloud.firestore {
       allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
       allow get: if isMember(fid) || (signedIn() && resource.data.owner == request.auth.uid);
       allow update: if signedIn() && resource.data.owner == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['code', 'name']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['code', 'name', 'approval']);
 
       match /members/{uid} {
         allow read: if isMember(fid);
-        allow create, update: if signedIn() && request.auth.uid == uid
-          && !exists(/databases/$(database)/documents/families/$(fid)/removed/$(uid));
+        // join: the owner adding themselves; or yourself with the family's CURRENT code (when approval is off);
+        // or the owner accepting a waiting request
+        allow create: if signedIn() && !removedUser(fid, uid) && (
+          (request.auth.uid == uid && isOwner(fid))
+          || (request.auth.uid == uid && fam(fid).data.get('approval', false) != true
+              && request.resource.data.code == fam(fid).data.code)
+          || (isOwner(fid) && exists(/databases/$(database)/documents/families/$(fid)/requests/$(uid))));
+        allow update: if signedIn() && request.auth.uid == uid && !removedUser(fid, uid);
+        allow delete: if signedIn() && (request.auth.uid == uid || isOwner(fid));
+      }
+      // asking to join a family that needs the owner's OK
+      match /requests/{uid} {
+        allow create: if signedIn() && request.auth.uid == uid && !removedUser(fid, uid)
+          && fam(fid).data.get('approval', false) == true
+          && request.resource.data.code == fam(fid).data.code;
+        allow get: if signedIn() && (request.auth.uid == uid || isOwner(fid));
+        allow list: if isOwner(fid);
         allow delete: if signedIn() && (request.auth.uid == uid || isOwner(fid));
       }
       match /removed/{uid} {

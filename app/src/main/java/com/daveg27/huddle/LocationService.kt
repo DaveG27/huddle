@@ -151,9 +151,28 @@ class LocationService : Service(), SensorEventListener {
         Cloud.listenChecks(this) { checks = it }?.let { regs += it }
         Cloud.listen(this, { members = it; onMembers() }, { })?.let { regs += it }
         Cloud.listenEvents(this, startedAt - 2 * 60_000L) { onFamilyEvent(it) }?.let { regs += it }
+        Cloud.listenRequests(this) { reqs -> onRequests(reqs) }?.let { regs += it }
         Cloud.listenRemoved(this) {
             store.leaveFamily(); store.sharing = false; stopSelf()
         }?.let { regs += it }
+    }
+
+    private val seenRequests = HashSet<String>()
+
+    /** Owner only: someone has asked to join. */
+    private fun onRequests(reqs: List<Cloud.JoinRequest>) {
+        for (r in reqs) {
+            if (!seenRequests.add(r.uid)) continue
+            val open = PendingIntent.getActivity(this, r.uid.hashCode(),
+                Intent(this, MainActivity::class.java).putExtra("tab", 3).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val n = NotificationCompat.Builder(this, ALERTS).setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle("${r.name} wants to join ${store.familyName}")
+                .setContentText("Open Huddle › Settings to accept or decline")
+                .setAutoCancel(true).setContentIntent(open)
+                .setPriority(NotificationCompat.PRIORITY_HIGH).build()
+            try { getSystemService(NotificationManager::class.java).notify(("req" + r.uid).hashCode(), n) } catch (_: Exception) { }
+        }
     }
 
     private fun notification(): Notification {
@@ -556,6 +575,7 @@ class LocationService : Service(), SensorEventListener {
             "dying" -> "Phone about to die"
             "msg" -> e.name
             "ok" -> "✅ ${e.name} is OK"
+            "join" -> "👋 New in ${store.familyName.ifBlank { "the family" }}"
             else -> e.name
         }
         val open = PendingIntent.getActivity(this, e.id.hashCode(),

@@ -80,6 +80,8 @@ class MainActivity : ComponentActivity() {
         val resumes = MutableStateFlow(0)
         /** Member to show when opened from an alert. */
         val focusUid = MutableStateFlow<String?>(null)
+        /** Tab to open (e.g. Settings from a join request alert). */
+        val openTab = MutableStateFlow<Int?>(null)
         /** Family code from an invite link, waiting to be used. */
         val inviteCode = MutableStateFlow<String?>(null)
 
@@ -95,6 +97,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         intent?.getStringExtra("focus")?.let { focusUid.value = it }
+        intent?.getIntExtra("tab", -1)?.takeIf { it >= 0 }?.let { openTab.value = it }
         readInvite(intent)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Brand, background = Bg, surface = Card, onPrimary = Color.White, onSurface = Ink, onBackground = Ink, surfaceVariant = Color(0xFFE9EBF0), secondaryContainer = BrandSoft, onSecondaryContainer = Color(0xFF3A22B8))) {
@@ -106,6 +109,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra("focus")?.let { focusUid.value = it }
+        intent.getIntExtra("tab", -1).takeIf { it >= 0 }?.let { openTab.value = it }
         readInvite(intent)
     }
 
@@ -164,7 +168,8 @@ fun Onboarding(done: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(Store(ctx).name) }
-    var mode by remember { mutableStateOf(0) } // 0 choose, 1 create, 2 join
+    // 0 choose, 1 create, 2 join, 3 waiting for the owner to accept
+    var mode by remember { mutableStateOf(if (Store(ctx).pendingFamily.isNotBlank()) 3 else 0) }
     var family by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -221,12 +226,35 @@ fun Onboarding(done: () -> Unit) {
                 BigButton(if (busy) "Joining…" else "Join family", enabled = !busy && code.length == 6) {
                     busy = true; error = null
                     scope.launch {
-                        try { val msg = Cloud.joinFamily(ctx, code, name.trim()); if (msg == null) done() else error = msg }
+                        try {
+                            val msg = Cloud.joinFamily(ctx, code, name.trim())
+                            when (msg) { null -> done(); Cloud.PENDING -> mode = 3; else -> error = msg }
+                        }
                         catch (e: Exception) { error = "Couldn't join: ${e.message}" }
                         busy = false
                     }
                 }
                 TextButton({ mode = 0 }) { Text("Back") }
+            }
+            3 -> {
+                // Waiting for the family's owner to tap Accept
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        val r = try { Cloud.checkJoin(ctx) } catch (e: Exception) { "waiting" }
+                        if (r == "joined") { done(); break }
+                        if (r == "declined") { mode = 0; error = "Your request wasn't accepted. Check with the person who invited you."; break }
+                        kotlinx.coroutines.delay(5_000)
+                    }
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = BrandSoft), shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Waiting to be accepted", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ink)
+                        Text("The family's owner has been told you'd like to join. You'll go straight in as soon as they accept - you can leave this screen open or come back later.",
+                            color = Dim, fontSize = 14.sp)
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                }
+                TextButton({ scope.launch { Cloud.cancelJoin(ctx); mode = 0 } }) { Text("Cancel request") }
             }
         }
         error?.let { Text(it, color = Accent) }

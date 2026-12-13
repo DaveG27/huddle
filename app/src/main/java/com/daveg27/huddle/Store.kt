@@ -64,6 +64,12 @@ class Store(ctx: Context) {
 
     val inFamily: Boolean get() = familyId.isNotBlank()
 
+    // Joining a family that needs the owner's OK
+    var pendingFamily: String get() = str("pendFam"); set(v) = put("pendFam", v)
+    var pendingCode: String get() = str("pendCode"); set(v) = put("pendCode", v)
+    /** Owner setting: new members need accepting. */
+    var approval: Boolean get() = bool("approval", false); set(v) = put("approval", v)
+
     fun leaveFamily() {
         p.edit().remove("family").remove("family_name").remove("code").remove("owner").remove("inside").remove("known")
             .putString("members", "[]").putString("places", "[]").apply()

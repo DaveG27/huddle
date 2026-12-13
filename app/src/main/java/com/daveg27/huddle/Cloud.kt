@@ -257,19 +257,112 @@ object Cloud {
         saveAccount(ctx)
     }
 
-    /** Returns null when joined, or a message explaining what went wrong. */
+    /** joinFamily's answer when the family's owner has to accept you first. */
+    const val PENDING = "PENDING"
+
+    /** Returns null when joined, [PENDING] when waiting for the owner, or a message explaining what went wrong. */
     suspend fun joinFamily(ctx: Context, codeIn: String, myName: String): String? {
         val uid = signIn()
         val code = codeIn.trim().uppercase().replace(" ", "")
         val c = db.collection("codes").document(code).get().await()
-        val fid = c.getString("family") ?: return "That code wasn't found. Check it with the person who invited you."
+        val fid = c.getString("family") ?: return "That code wasn't found. It may have been changed - ask the person who invited you for a new one."
         val fam = db.collection("families").document(fid)
-        try { fam.collection("members").document(uid).set(memberBase(ctx, myName)).await() }
-        catch (e: Exception) { return "You can't join this family (the owner may have removed you)." }
-        val f = fam.get().await()
-        Store(ctx).apply { familyId = fid; familyName = f.getString("name") ?: "Family"; owner = f.getString("owner") ?: ""; this.code = code; name = myName; sharing = true }
-        saveAccount(ctx)
+        val already = runCatching { fam.collection("members").document(uid).get().await().exists() }.getOrDefault(false)
+        if (!already) {
+            try {
+                fam.collection("members").document(uid).set(memberBase(ctx, myName) + ("code" to code)).await()
+            } catch (e: Exception) {
+                // This family may want to approve new members: ask to join instead
+                val s = Store(ctx)
+                return try {
+                    fam.collection("requests").document(uid).set(mapOf("name" to myName, "code" to code,
+                        "colour" to s.colour, "emoji" to s.emoji, "at" to FieldValue.serverTimestamp())).await()
+                    s.pendingFamily = fid; s.pendingCode = code; s.name = myName
+                    PENDING
+                } catch (e2: Exception) {
+                    "You can't join this family. The code may have been changed, or the owner removed you."
+                }
+            }
+        }
+        finishJoin(ctx, fid, code, myName)
+        if (!already) sendEvent(ctx, "join", "$myName joined the family")
         return null
+    }
+
+    private suspend fun finishJoin(ctx: Context, fid: String, code: String, myName: String) {
+        val f = db.collection("families").document(fid).get().await()
+        Store(ctx).apply {
+            familyId = fid; familyName = f.getString("name") ?: "Family"; owner = f.getString("owner") ?: ""
+            this.code = f.getString("code") ?: code; name = myName; sharing = true
+            approval = f.getBoolean("approval") ?: false
+            pendingFamily = ""; pendingCode = ""
+        }
+        saveAccount(ctx)
+    }
+
+    /** While waiting to be accepted: "joined", "waiting" or "declined". */
+    suspend fun checkJoin(ctx: Context): String {
+        val s = Store(ctx); val uid = myUid ?: return "waiting"
+        val fid = s.pendingFamily; if (fid.isBlank()) return "declined"
+        val fam = db.collection("families").document(fid)
+        suspend fun member() = runCatching { fam.collection("members").document(uid).get().await().exists() }.getOrDefault(false)
+        if (member()) { finishJoin(ctx, fid, s.pendingCode, s.name); return "joined" }
+        val req = runCatching { fam.collection("requests").document(uid).get().await() }.getOrNull() ?: return "waiting"
+        if (req.exists()) return "waiting"
+        if (member()) { finishJoin(ctx, fid, s.pendingCode, s.name); return "joined" }  // accepted just now
+        s.pendingFamily = ""; s.pendingCode = ""
+        return "declined"
+    }
+
+    suspend fun cancelJoin(ctx: Context) {
+        val s = Store(ctx); val uid = myUid
+        if (s.pendingFamily.isNotBlank() && uid != null)
+            runCatching { db.collection("families").document(s.pendingFamily).collection("requests").document(uid).delete().await() }
+        s.pendingFamily = ""; s.pendingCode = ""
+    }
+
+    // ---------- Owner: approvals and the family code ----------
+    data class JoinRequest(val uid: String, val name: String, val colour: Long, val emoji: String)
+
+    fun listenRequests(ctx: Context, onChange: (List<JoinRequest>) -> Unit): ListenerRegistration? {
+        val s = Store(ctx); if (!s.inFamily || s.owner != myUid) return null
+        return fam(ctx).collection("requests").addSnapshotListener { snap, _ ->
+            onChange(snap?.documents?.map { d ->
+                JoinRequest(d.id, d.getString("name") ?: "Someone", d.getLong("colour") ?: 0L, d.getString("emoji") ?: "")
+            } ?: emptyList())
+        }
+    }
+
+    suspend fun acceptRequest(ctx: Context, r: JoinRequest) {
+        fam(ctx).collection("members").document(r.uid).set(mapOf("name" to r.name, "paused" to false,
+            "joined" to FieldValue.serverTimestamp(), "colour" to r.colour, "emoji" to r.emoji, "code" to Store(ctx).code)).await()
+        fam(ctx).collection("requests").document(r.uid).delete().await()
+        sendEvent(ctx, "join", "${r.name} joined the family")
+    }
+
+    suspend fun declineRequest(ctx: Context, r: JoinRequest) {
+        fam(ctx).collection("requests").document(r.uid).delete().await()
+    }
+
+    suspend fun setApproval(ctx: Context, on: Boolean) {
+        fam(ctx).update("approval", on).await(); Store(ctx).approval = on
+    }
+
+    /** New family code: old codes and invite links stop working. Existing members aren't affected. */
+    suspend fun newFamilyCode(ctx: Context): String {
+        val s = Store(ctx)
+        val f = fam(ctx)
+        var code = newCode()
+        for (i in 0 until 5) {
+            if (!db.collection("codes").document(code).get().await().exists()) break
+            code = newCode()
+        }
+        db.collection("codes").document(code).set(mapOf("family" to s.familyId)).await()
+        f.update("code", code).await()
+        val old = s.code
+        if (old.isNotBlank() && old != code) runCatching { db.collection("codes").document(old).delete().await() }
+        s.code = code
+        return code
     }
 
     suspend fun leaveFamily(ctx: Context) {
@@ -357,6 +450,7 @@ object Cloud {
             d.getString("name")?.let { s.familyName = it }
             d.getString("owner")?.let { s.owner = it }
             d.getString("code")?.let { s.code = it }
+            s.approval = d.getBoolean("approval") ?: false
             onChange()
         }
     }

@@ -169,6 +169,45 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
                 }
                 Button({ showInvite = true }) { Text("Invite") }
             }
+            if (isOwner) {
+                var approval by remember(st.familyTick) { mutableStateOf(store.approval) }
+                var showNewCode by remember { mutableStateOf(false) }
+                ToggleRow("Approve new members", "People using the code or an invite link wait until you accept them", approval) { on ->
+                    approval = on
+                    scope.launch { try { Cloud.setApproval(ctx, on) } catch (e: Exception) { approval = !on; saved = "Couldn't change that: ${e.message}" } }
+                }
+                OutlinedButton({ showNewCode = true }) { Text("Make a new family code") }
+                if (showNewCode) AlertDialog(onDismissRequest = { showNewCode = false },
+                    title = { Text("New family code?") },
+                    text = { Text("The current code and any invite links you've sent will stop working. Everyone already in the family stays in.") },
+                    confirmButton = { TextButton({
+                        showNewCode = false
+                        scope.launch { saved = try { "New code: " + Cloud.newFamilyCode(ctx) } catch (e: Exception) { "Couldn't change the code: ${e.message}" } }
+                    }) { Text("New code") } },
+                    dismissButton = { TextButton({ showNewCode = false }) { Text("Cancel") } })
+
+                // People waiting to be accepted
+                val requests = remember { mutableStateListOf<Cloud.JoinRequest>() }
+                DisposableEffect(Unit) {
+                    val reg = Cloud.listenRequests(ctx) { requests.clear(); requests.addAll(it) }
+                    onDispose { reg?.remove() }
+                }
+                if (requests.isNotEmpty()) {
+                    Text("Waiting to join", color = Dim, fontSize = 13.sp)
+                    for (r in requests) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(32.dp).clip(CircleShape).background(Color(if (r.colour != 0L) r.colour else colourFor(r.uid))), contentAlignment = Alignment.Center) {
+                                Text(r.emoji.ifBlank { r.name.take(1).uppercase() }, color = Color.Black, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(r.name, color = Ink, modifier = Modifier.weight(1f))
+                            TextButton({ scope.launch { try { Cloud.declineRequest(ctx, r) } catch (_: Exception) { } } }) { Text("Decline", color = Dim) }
+                            Button({ scope.launch { try { Cloud.acceptRequest(ctx, r); saved = "${r.name} has joined" } catch (e: Exception) { saved = "Couldn't accept: ${e.message}" } } },
+                                shape = RoundedCornerShape(10.dp)) { Text("Accept") }
+                        }
+                    }
+                }
+            }
             Text("Members", color = Dim, fontSize = 13.sp)
             for (m in st.members.sortedBy { it.uid != me }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
