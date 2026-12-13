@@ -157,6 +157,23 @@ class LocationService : Service(), SensorEventListener {
         }?.let { regs += it }
     }
 
+    /** Sends the alert to Home Assistant (if set up) so it can pop up on the TV. */
+    private fun forwardToHa(title: String, text: String, type: String) {
+        val hook = store.haWebhook
+        if (!hook.startsWith("http")) return
+        Thread {
+            try {
+                val c = java.net.URL(hook).openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 4000; c.readTimeout = 4000
+                c.requestMethod = "POST"; c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                val body = org.json.JSONObject().put("title", title).put("message", text).put("type", type).toString()
+                c.outputStream.use { it.write(body.toByteArray()) }
+                c.responseCode; c.disconnect()
+            } catch (_: Exception) { }
+        }.start()
+    }
+
     private val seenRequests = HashSet<String>()
 
     /** Owner only: someone has asked to join. */
@@ -578,6 +595,7 @@ class LocationService : Service(), SensorEventListener {
             "join" -> "👋 New in ${store.familyName.ifBlank { "the family" }}"
             else -> e.name
         }
+        forwardToHa(title, e.text, e.type)
         val open = PendingIntent.getActivity(this, e.id.hashCode(),
             Intent(this, MainActivity::class.java).putExtra("focus", e.uid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

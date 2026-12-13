@@ -238,6 +238,15 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
             OutlinedButton({ LocationService.send(ctx, LocationService.ACTION_TEST_CRASH) }, enabled = crash) { Text("Test the crash screen (doesn't alert anyone)") }
         }
 
+        Section("TV & Home Assistant") {
+            var hook by remember { mutableStateOf(store.haWebhook) }
+            Text("Paste your Home Assistant link and family alerts (arrivals, trips, SOS) also pop up on the TV in Lumen. Works when your phone is on the home Wi-Fi.",
+                color = Dim, fontSize = 13.sp)
+            OutlinedTextField(hook, { hook = it }, Modifier.fillMaxWidth(), label = { Text("Home Assistant link") }, singleLine = true,
+                placeholder = { Text("http://192.168.0.183/api/webhook/…") })
+            Button({ store.haWebhook = hook; saved = if (hook.isBlank()) "TV alerts off" else "TV alerts on" }, enabled = hook != store.haWebhook) { Text("Save") }
+        }
+
         Section("Map") {
             var gmap by remember { mutableStateOf(store.googleMap) }
             ToggleRow("Google Maps", "The clean Google map. Turn off to use the free OpenStreetMap instead (if the map ever shows blank).", gmap) {
