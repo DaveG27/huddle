@@ -567,6 +567,7 @@ class LocationService : Service(), SensorEventListener {
         val home = places.firstOrNull { it.name.trim().equals("Home", ignoreCase = true) } ?: return
         val now = System.currentTimeMillis()
         val atHome = ArrayList<String>(); val away = ArrayList<String>(); val unknown = ArrayList<String>(); val arriving = ArrayList<String>()
+        val heading = ArrayList<String>(); var soonestMin = -1
         for (m in members) {
             val lat = m.lat; val lon = m.lon
             if (m.paused || lat == null || lon == null || now - m.updatedMs > 45 * 60_000L) { unknown += m.name; continue }
@@ -575,17 +576,24 @@ class LocationService : Service(), SensorEventListener {
             val d = r[0]
             if (d <= home.radiusM + 30) { atHome += m.name; continue }
             away += m.name
+            // on a Zipvia trip to Home: lets Home Assistant warm the house well before they arrive
+            if (m.onTrip && m.tripTo.contains("home", ignoreCase = true) && m.tripEta > now) {
+                heading += m.name
+                val mins = ((m.tripEta - now) / 60_000L).toInt()
+                if (soonestMin < 0 || mins < soonestMin) soonestMin = mins
+            }
             val zipviaHome = m.onTrip && m.tripTo.contains("home", ignoreCase = true) && m.tripEta - now in 0..180_000L
             val closeAndMoving = d < 1500 && (m.speedMps ?: 0f) > 3f && now - m.updatedMs < 3 * 60_000L
             if (zipviaHome || closeAndMoving) arriving += m.name
         }
-        val sig = "${atHome.sorted()}|${away.sorted()}|${unknown.sorted()}|${arriving.sorted()}"
+        val sig = "${atHome.sorted()}|${away.sorted()}|${unknown.sorted()}|${arriving.sorted()}|${heading.sorted()}"
         if (sig == lastPresence && now - lastPresenceAt < 10 * 60_000L) return
         lastPresence = sig; lastPresenceAt = now
         val body = org.json.JSONObject().put("kind", "presence")
             .put("home", atHome.size).put("away", away.size).put("unknown", unknown.size)
             .put("home_names", atHome.joinToString(", ")).put("away_names", away.joinToString(", "))
             .put("unknown_names", unknown.joinToString(", ")).put("arriving", arriving.joinToString(", "))
+            .put("heading_home", heading.joinToString(", ")).put("heading_eta_min", soonestMin)
             .put("from", store.name).toString()
         Thread {
             try {
