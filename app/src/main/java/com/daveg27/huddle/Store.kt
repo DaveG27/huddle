@@ -65,7 +65,9 @@ class Store(ctx: Context) {
     val inFamily: Boolean get() = familyId.isNotBlank()
 
     /** Home Assistant webhook: family alerts are forwarded so they can pop up on the TV (Lumen). */
-    var haWebhook: String get() = str("haHook"); set(v) = put("haHook", v.trim())
+    var haWebhook: String get() = str("haHook").ifBlank { str("famHaHook") }; set(v) = put("haHook", v.trim())
+    /** The family's Home Assistant link, set once by the owner and shared with every phone. */
+    var familyHaWebhook: String get() = str("famHaHook"); set(v) = put("famHaHook", v.trim())
 
     // Joining a family that needs the owner's OK
     var pendingFamily: String get() = str("pendFam"); set(v) = put("pendFam", v)

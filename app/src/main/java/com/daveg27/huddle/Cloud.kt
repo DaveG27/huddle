@@ -344,6 +344,11 @@ object Cloud {
         fam(ctx).collection("requests").document(r.uid).delete().await()
     }
 
+    /** Owner: share the Home Assistant link with every phone in the family. */
+    suspend fun setFamilyHaWebhook(ctx: Context, url: String) {
+        fam(ctx).update("haHook", url.trim()).await(); Store(ctx).familyHaWebhook = url
+    }
+
     suspend fun setApproval(ctx: Context, on: Boolean) {
         fam(ctx).update("approval", on).await(); Store(ctx).approval = on
     }
@@ -478,6 +483,7 @@ object Cloud {
             d.getString("owner")?.let { s.owner = it }
             d.getString("code")?.let { s.code = it }
             s.approval = d.getBoolean("approval") ?: false
+            s.familyHaWebhook = d.getString("haHook") ?: ""
             onChange()
         }
     }

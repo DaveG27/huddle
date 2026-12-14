@@ -38,7 +38,7 @@ service cloud.firestore {
       allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
       allow get: if isMember(fid) || (signedIn() && resource.data.owner == request.auth.uid);
       allow update: if signedIn() && resource.data.owner == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['code', 'name', 'approval']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['code', 'name', 'approval', 'haHook']);
 
       match /members/{uid} {
         allow read: if isMember(fid);

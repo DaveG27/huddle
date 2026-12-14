@@ -244,7 +244,12 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
                 color = Dim, fontSize = 13.sp)
             OutlinedTextField(hook, { hook = it }, Modifier.fillMaxWidth(), label = { Text("Home Assistant link") }, singleLine = true,
                 placeholder = { Text("https://…/api/webhook/…") })
-            Button({ store.haWebhook = hook; saved = if (hook.isBlank()) "TV alerts off" else "TV alerts on" }, enabled = hook != store.haWebhook) { Text("Save") }
+            Button({
+                store.haWebhook = hook
+                if (isOwner) scope.launch { try { Cloud.setFamilyHaWebhook(ctx, hook) } catch (_: Exception) { } }
+                saved = if (hook.isBlank()) "Home Assistant link removed" else if (isOwner) "Saved for the whole family" else "Saved"
+            }, enabled = hook != store.haWebhook) { Text("Save") }
+            if (isOwner) Text("As the owner, saving shares this link with everyone's Huddle, so you only set it once.", color = Dim, fontSize = 12.sp)
         }
 
         Section("Map") {
