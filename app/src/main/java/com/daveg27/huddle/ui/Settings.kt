@@ -240,10 +240,10 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
 
         Section("TV & Home Assistant") {
             var hook by remember { mutableStateOf(store.haWebhook) }
-            Text("Paste your Home Assistant link and family alerts (arrivals, trips, SOS) also pop up on the TV in Lumen. Works when your phone is on the home Wi-Fi.",
+            Text("Paste your Home Assistant link: family alerts pop up on the TV, and Home Assistant knows who's home (needs a saved place called \"Home\").",
                 color = Dim, fontSize = 13.sp)
             OutlinedTextField(hook, { hook = it }, Modifier.fillMaxWidth(), label = { Text("Home Assistant link") }, singleLine = true,
-                placeholder = { Text("http://192.168.0.183/api/webhook/…") })
+                placeholder = { Text("https://…/api/webhook/…") })
             Button({ store.haWebhook = hook; saved = if (hook.isBlank()) "TV alerts off" else "TV alerts on" }, enabled = hook != store.haWebhook) { Text("Save") }
         }
 

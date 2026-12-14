@@ -167,7 +167,7 @@ class LocationService : Service(), SensorEventListener {
                 c.connectTimeout = 4000; c.readTimeout = 4000
                 c.requestMethod = "POST"; c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
-                val body = org.json.JSONObject().put("title", title).put("message", text).put("type", type).toString()
+                val body = org.json.JSONObject().put("kind", "alert").put("title", title).put("message", text).put("type", type).toString()
                 c.outputStream.use { it.write(body.toByteArray()) }
                 c.responseCode; c.disconnect()
             } catch (_: Exception) { }
@@ -552,7 +552,55 @@ class LocationService : Service(), SensorEventListener {
 
     // ---------- Home-screen widget ----------
 
+    private var lastPresence = ""
+    private var lastPresenceAt = 0L
+
+    /**
+     * Tells Home Assistant who's home (from everyone's shared location vs the "Home" place), for
+     * "last one out", "first one home" and lights on when someone's arriving after dark.
+     * A member whose phone is paused, off, or hasn't updated for 45 min counts as "unknown"
+     * (Home Assistant treats unknown as maybe-home, so nothing switches off on someone indoors).
+     */
+    private fun reportPresence() {
+        val hook = store.haWebhook
+        if (!hook.startsWith("http")) return
+        val home = places.firstOrNull { it.name.trim().equals("Home", ignoreCase = true) } ?: return
+        val now = System.currentTimeMillis()
+        val atHome = ArrayList<String>(); val away = ArrayList<String>(); val unknown = ArrayList<String>(); val arriving = ArrayList<String>()
+        for (m in members) {
+            val lat = m.lat; val lon = m.lon
+            if (m.paused || lat == null || lon == null || now - m.updatedMs > 45 * 60_000L) { unknown += m.name; continue }
+            val r = FloatArray(1)
+            android.location.Location.distanceBetween(lat, lon, home.lat, home.lon, r)
+            val d = r[0]
+            if (d <= home.radiusM + 30) { atHome += m.name; continue }
+            away += m.name
+            val zipviaHome = m.onTrip && m.tripTo.contains("home", ignoreCase = true) && m.tripEta - now in 0..180_000L
+            val closeAndMoving = d < 1500 && (m.speedMps ?: 0f) > 3f && now - m.updatedMs < 3 * 60_000L
+            if (zipviaHome || closeAndMoving) arriving += m.name
+        }
+        val sig = "${atHome.sorted()}|${away.sorted()}|${unknown.sorted()}|${arriving.sorted()}"
+        if (sig == lastPresence && now - lastPresenceAt < 10 * 60_000L) return
+        lastPresence = sig; lastPresenceAt = now
+        val body = org.json.JSONObject().put("kind", "presence")
+            .put("home", atHome.size).put("away", away.size).put("unknown", unknown.size)
+            .put("home_names", atHome.joinToString(", ")).put("away_names", away.joinToString(", "))
+            .put("unknown_names", unknown.joinToString(", ")).put("arriving", arriving.joinToString(", "))
+            .put("from", store.name).toString()
+        Thread {
+            try {
+                val c = java.net.URL(hook).openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 6000; c.readTimeout = 6000
+                c.requestMethod = "POST"; c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toByteArray()) }
+                c.responseCode; c.disconnect()
+            } catch (_: Exception) { lastPresence = "" }  // try again next update
+        }.start()
+    }
+
     private fun onMembers() {
+        reportPresence()
         HuddleWidget.update(this)
         if (System.currentTimeMillis() - lastWidgetGeo < 3 * 60_000L) return
         lastWidgetGeo = System.currentTimeMillis()
