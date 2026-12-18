@@ -335,6 +335,21 @@ class LocationService : Service(), SensorEventListener {
     private var lastMoving = 0L
     private val path = ArrayList<DoubleArray>()
 
+    /** A proper satellite speed reading (not worked out from a position that may have jumped). */
+    private fun goodSpeed(l: Location): Boolean =
+        l.hasSpeed() && l.hasAccuracy() && l.accuracy < 30f && (!l.hasSpeedAccuracy() || l.speedAccuracyMetersPerSecond <= 3f)
+
+    /**
+     * The speed two readings in a row agree on, or 0 if they don't. One wild GPS reading can't count (it once gave
+     * 127 mph for a trip round town), and the distance covered between the two has to fit as well.
+     */
+    private fun confirmedSpeed(prev: Location, l: Location, dt: Double): Float {
+        if (dt > 15.0 || !goodSpeed(prev) || !goodSpeed(l)) return 0f
+        val both = minOf(prev.speed, l.speed)
+        val covered = prev.distanceTo(l) / dt
+        return if (both <= covered * 1.3 + 3.0) both else 0f
+    }
+
     private fun trackTrip(prev: Location?, l: Location, spd: Float) {
         val now = System.currentTimeMillis()
         if (!tripOn) {
@@ -346,15 +361,16 @@ class LocationService : Service(), SensorEventListener {
             val dt = (l.time - prev.time) / 1000.0
             if (dt in 0.5..60.0) {
                 if (!l.hasAccuracy() || l.accuracy < 60f) tripDist += prev.distanceTo(l)
-                if (dt <= 8.0 && prev.hasSpeed() && l.hasSpeed() && now - lastHarsh > 8_000L) {
+                if (dt <= 8.0 && goodSpeed(prev) && goodSpeed(l) && now - lastHarsh > 8_000L) {
                     val a = (l.speed - prev.speed) / dt
                     if (a <= -3.4 && prev.speed > 8f) { hardBrakes++; lastHarsh = now }
                     else if (a >= 3.4 && l.speed > 5f) { rapidAccel++; lastHarsh = now }
                 }
-                if (spd > 31.3f) over70 += (dt * 1000).toLong()   // 70 mph
+                val sure = confirmedSpeed(prev, l, dt)
+                if (sure > tripMax) tripMax = sure
+                if (sure > 31.3f) over70 += (dt * 1000).toLong()   // 70 mph
             }
         }
-        if (spd > tripMax && (!l.hasAccuracy() || l.accuracy < 40f)) tripMax = spd
         val last = path.lastOrNull()
         val r = FloatArray(1)
         if (last != null) Location.distanceBetween(last[0], last[1], l.latitude, l.longitude, r)
@@ -398,7 +414,7 @@ class LocationService : Service(), SensorEventListener {
             val to = Geo.describe(ctx, end.latitude, end.longitude)
             val trip = Trip("", "", t0, t1, dist, max, hb, ra, o70, from, to, pts)
             Cloud.saveTrip(ctx, trip)
-            Cloud.sendEvent(ctx, "drive", "${store.name} drove %.1f mi to %s (top speed %d mph)".format(trip.miles, to, trip.maxMph), end)
+            Cloud.sendEvent(ctx, "drive", "${store.name} drove %.1f mi to %s".format(trip.miles, to) + (if (trip.maxMph > 0) " (top speed ${trip.maxMph} mph)" else ""), end)
         }.start()
     }
 
