@@ -593,6 +593,30 @@ object Cloud {
         }.sortedByDescending { it.startMs }
     }
 
+    // ---------- Walks ----------
+    // Kept in "history" (same privacy rules, and the 30-day clean-up and account deletion already cover it by uid + day).
+
+    fun saveWalk(ctx: Context, w: Walk) {
+        val s = Store(ctx); val uid = myUid ?: return; if (!s.inFamily) return
+        fam(ctx).collection("history").document("walk_${uid}_${w.startMs}").set(mapOf("uid" to uid, "walkUid" to uid, "day" to dayKey(w.startMs),
+            "kind" to w.kind, "start" to w.startMs, "end" to w.endMs, "dist" to w.distanceM, "from" to w.fromName, "to" to w.toName,
+            "path" to w.path.map { mapOf("a" to it[0], "o" to it[1]) }))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun loadWalks(ctx: Context, uid: String): List<Walk> {
+        val snap = fam(ctx).collection("history").whereEqualTo("walkUid", uid).get().await()
+        val cutoff = System.currentTimeMillis() - 30 * 86_400_000L
+        return snap.documents.mapNotNull { d ->
+            val start = d.getLong("start") ?: return@mapNotNull null
+            if (start < cutoff) return@mapNotNull null
+            val path = (d.get("path") as? List<Map<String, Any?>>).orEmpty().mapNotNull { m ->
+                val a = (m["a"] as? Number)?.toDouble(); val o = (m["o"] as? Number)?.toDouble(); if (a != null && o != null) doubleArrayOf(a, o) else null }
+            Walk(d.id, uid, d.getString("kind") ?: "walk", start, d.getLong("end") ?: start, d.getDouble("dist") ?: 0.0,
+                d.getString("from") ?: "", d.getString("to") ?: "", path)
+        }.sortedByDescending { it.startMs }
+    }
+
     // ---------- Expected arrivals ----------
 
     fun listenChecks(ctx: Context, onChange: (List<Check>) -> Unit): ListenerRegistration? {

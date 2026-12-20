@@ -47,6 +47,8 @@ class Store(ctx: Context) {
     var activity: String get() = str("activity"); set(v) = put("activity", v)
     var askedActivity: Boolean get() = bool("asked_act", false); set(v) = put("asked_act", v)
     var activityAt: Long get() = p.getLong("activityAt", 0L); set(v) = p.edit().putLong("activityAt", v).apply()
+    /** The Christmas look (only shows 1 December to 5 January). */
+    var christmas: Boolean get() = bool("xmas", true); set(v) = put("xmas", v)
     var lastPrune: Long get() = p.getLong("prune", 0L); set(v) = p.edit().putLong("prune", v).apply()
 
     var tripAlerts: Boolean get() = bool("a_trip", true); set(v) = put("a_trip", v)

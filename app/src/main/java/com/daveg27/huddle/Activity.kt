@@ -65,5 +65,6 @@ class ActivityReceiver : BroadcastReceiver() {
         // tell the family straight away when it changes (no new location needed)
         if (changed && s.inFamily && s.sharing) Cloud.upload(ctx, null, driving = null)
         if (changed && now != Moving.STILL) LocationService.live?.wake()
+        LocationService.live?.onMoving(now)
     }
 }

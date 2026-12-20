@@ -119,7 +119,7 @@ private fun GMap(
                 live.anims.remove(k)?.cancel(); live.markers.remove(k)?.first?.remove(); live.lastMove.remove(k)
             }
             for (p in pins) {
-                val ll = LatLng(p.lat, p.lon); pts += ll
+                val ll = LatLng(p.lat, p.lon); if (!p.extra) pts += ll
                 val shownAt = spread[p.key] ?: ll
                 val icon = cachedIcon(ctx, p)
                 val (ax, ay) = anchorFor(ctx, p, icon)
@@ -243,7 +243,7 @@ private fun EdgeLayer(m: GoogleMap, mapView: MapView, pins: List<Pin>, bottomPad
         val y = sp.y.coerceIn(margin + half, h - margin - half) - half
         key(p.key) {
             EdgeAvatar(p, size, Modifier.offset { IntOffset(x, y) }) {
-                m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(p.lat, p.lon), 15f), 600, null)
+                m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(p.lat, p.lon), if (p.extra) 5f else 15f), 600, null)
                 onPin(p.key)
             }
         }

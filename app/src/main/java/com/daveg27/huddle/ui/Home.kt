@@ -90,6 +90,8 @@ class HomeState {
     var error by mutableStateOf<String?>(null)
     var familyTick by mutableStateOf(0)
     var driverUid by mutableStateOf<String?>(null)
+    /** Trips tab: showing walks rather than drives. */
+    var walks by mutableStateOf(false)
     /** Map tab with the sheet pulled away: hide the tab bar too for a full-screen map. */
     var fullMap by mutableStateOf(false)
     /** Measured height of the tab bar (80dp until measured). */
@@ -143,7 +145,7 @@ fun Home(onLeft: () -> Unit) {
         val barH = with(LocalDensity.current) { st.barPx.toDp() }
         Box(Modifier.fillMaxSize().padding(bottom = if (tab == 0) 0.dp else barH)) {
             when (tab) {
-                0 -> MapTab(st, onDrives = { st.driverUid = it; tab = 2 })
+                0 -> MapTab(st, onDrives = { u, walks -> st.driverUid = u; st.walks = walks; tab = 2 })
                 1 -> PlacesTab(st)
                 2 -> DrivingTab(st)
                 3 -> SettingsTab(st, onLeft)
@@ -155,7 +157,7 @@ fun Home(onLeft: () -> Unit) {
             exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut()) {
             NavigationBar(containerColor = Card, tonalElevation = 0.dp,
                 modifier = Modifier.onSizeChanged { if (it.height > 0) st.barPx = it.height }) {
-                val items = listOf("Map" to Icons.Default.Map, "Places" to Icons.Default.Place, "Driving" to Icons.Default.DirectionsCar, "Settings" to Icons.Default.Settings)
+                val items = listOf("Map" to Icons.Default.Map, "Places" to Icons.Default.Place, "Trips" to Icons.Default.DirectionsCar, "Settings" to Icons.Default.Settings)
                 items.forEachIndexed { i, (label, icon) ->
                     NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, label) }, label = { Text(label) })
                 }
@@ -261,7 +263,7 @@ fun RoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: Str
 }
 
 @Composable
-fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
+fun MapTab(st: HomeState, onDrives: (String, Boolean) -> Unit) {
     val ctx = LocalContext.current
     val store = remember { Store(ctx) }
     val scope = rememberCoroutineScope()
@@ -281,6 +283,7 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
     var toast by remember { mutableStateOf<String?>(null) }
     val places = remember { mutableStateMapOf<String, String>() }
     var nowTick by remember { mutableStateOf(0) }
+    val xmas = remember { com.daveg27.huddle.Festive.on(store) }
 
     LaunchedEffect(Unit) { while (true) { delay(30_000); nowTick++ } }
     LaunchedEffect(st.members) {
@@ -349,8 +352,9 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
         sheetContent = {
             Column(Modifier.fillMaxWidth().heightIn(max = 620.dp)) {
                 // violet header: handle, family name, invite, sharing switch
-                Column(Modifier.fillMaxWidth().background(BrandBrush).padding(bottom = 14.dp)) {
-                    Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp, bottom = 8.dp).size(42.dp, 5.dp)
+                Column(Modifier.fillMaxWidth().background(if (xmas) XmasBrush else BrandBrush).padding(bottom = 14.dp)) {
+                    if (xmas) FairyLights()
+                    Box(Modifier.align(Alignment.CenterHorizontally).padding(top = if (xmas) 0.dp else 10.dp, bottom = 8.dp).size(42.dp, 5.dp)
                         .clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.55f)))
                     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { showInvite = true }.padding(vertical = 4.dp),
@@ -360,6 +364,7 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                                     fontWeight = FontWeight.ExtraBold, maxLines = 1)
                                 val out = sorted.count { !it.paused && it.lat != null }
                                 Text("${sorted.size} member${if (sorted.size == 1) "" else "s"} · $out on the map", color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
+                                if (xmas) Text(com.daveg27.huddle.Festive.line().also { nowTick.hashCode() }, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                             Spacer(Modifier.width(10.dp))
                             Box(Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
@@ -408,7 +413,8 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                             },
                             onGo = { if (m.lat != null && m.lon != null) navigateTo(ctx, m.name, m.lat, m.lon) },
                             onHistory = { selected = m.uid; historyDay = System.currentTimeMillis(); scope.launch { sheet.bottomSheetState.partialExpand() } },
-                            onDrives = { onDrives(m.uid) })
+                            onDrives = { onDrives(m.uid, false) },
+                            onWalks = { onDrives(m.uid, true) })
                     }
                 }
             }
@@ -421,9 +427,16 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                     // caption bubbles: the selected person, or everyone when the family is small
                     val showCap = isSel || (selected == null && sorted.size <= 3) || it.moving().isNotBlank()
                     Pin(it.uid, it.lat!!, it.lon!!, it.label(), it.colourValue(), it.stale, it.photo,
-                        if (showCap) it.caption() else null, it.badge(), big = isSel, moving = it.moving())
+                        if (showCap) it.caption() else null, it.badge(), big = isSel, moving = it.moving(), hat = xmas)
                 }
-            HuddleMap(pins, Modifier.fillMaxSize(),
+            // Christmas Eve: Santa's on the map too, on his way to your house
+            val santa = if (!xmas || historyDay != null) null else {
+                nowTick.hashCode()
+                val home = st.places.firstOrNull { it.name.equals("home", ignoreCase = true) }?.let { it.lat to it.lon }
+                    ?: sorted.firstOrNull { it.uid == me }?.let { m -> if (m.lat != null && m.lon != null) m.lat to m.lon else null }
+                home?.let { santaPin(it) }
+            }
+            HuddleMap(pins + listOfNotNull(santa), Modifier.fillMaxSize(),
                 line = history.map { GeoPoint(it.second, it.third) },
                 zones = st.places.map { Zone(it.lat, it.lon, it.radiusM, it.name) },
                 fitKey = fitKey + (if (pins.isEmpty()) 0 else 1000),
@@ -431,7 +444,8 @@ fun MapTab(st: HomeState, onDrives: (String) -> Unit) {
                 focusKey = if (sel != null && historyDay == null) "${sel.uid}-$focusKey" else null,
                 bottomPadPx = if (hidden) 0 else peekPx,
                 edgePins = true,
-                onPin = { selected = it; focusKey++ })
+                onPin = { if (it == SANTA) toast = "🎅 Santa is ${com.daveg27.huddle.Festive.santaWhere() ?: "back at the North Pole"}" else { selected = it; focusKey++ } })
+            if (xmas) Snowfall(Modifier.matchParentSize())
 
             // top: alerts
             Box(Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp)) {
@@ -504,7 +518,7 @@ fun BatteryPill(b: Int, charging: Boolean) {
 
 @Composable
 fun MemberRow(m: Member, isMe: Boolean, place: String?, tick: Int, expanded: Boolean,
-              onTap: () -> Unit, onGo: () -> Unit, onHistory: () -> Unit, onDrives: () -> Unit) {
+              onTap: () -> Unit, onGo: () -> Unit, onHistory: () -> Unit, onDrives: () -> Unit, onWalks: () -> Unit) {
     Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), shape = RoundedCornerShape(20.dp),
         color = if (expanded) BrandSoft else Card, shadowElevation = if (expanded) 5.dp else 2.dp,
         border = if (expanded) androidx.compose.foundation.BorderStroke(1.5.dp, Brand.copy(alpha = 0.45f)) else null) {
@@ -555,9 +569,10 @@ fun MemberRow(m: Member, isMe: Boolean, place: String?, tick: Int, expanded: Boo
         }
         if (expanded) {
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.padding(start = 70.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TintChip("History", Icons.Default.History, Brand, onHistory)
                 TintChip("Drives", Icons.Default.DirectionsCar, Brand, onDrives)
+                TintChip("Walks", Icons.Default.DirectionsWalk, Brand, onWalks)
             }
         }
     }

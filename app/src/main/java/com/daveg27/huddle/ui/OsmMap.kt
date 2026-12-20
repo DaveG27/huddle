@@ -36,7 +36,11 @@ import org.osmdroid.views.overlay.Polyline
 data class Pin(val key: String, val lat: Double, val lon: Double, val label: String, val colour: Long, val stale: Boolean,
                val photo: String = "", val caption: Pair<String, String>? = null, val badge: String = "", val big: Boolean = false,
                /** walk / run / cycle / drive: shown as a little animated chip on the pin. [frame] = animation step 0-3. */
-               val moving: String = "", val frame: Int = 0)
+               val moving: String = "", val frame: Int = 0,
+               /** Wears a Santa hat. */
+               val hat: Boolean = false,
+               /** Just for fun (Santa): the map doesn't zoom out to fit this one in. */
+               val extra: Boolean = false)
 data class Zone(val lat: Double, val lon: Double, val radiusM: Int, val name: String)
 
 /** Free OpenStreetMap street map (no key). [softMap] tones it down to a clean, light look. */
@@ -90,10 +94,11 @@ fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
     val gap = if (cap == null) 0f else 6 * d
 
     val w = (pad + av + gap + bubW + pad + 8 * d).toInt()
-    val h = (pad + av + tip + pad).toInt()
+    val top0 = hatRoom(p, av)                      // room above the photo for a Santa hat
+    val h = (top0 + pad + av + tip + pad).toInt()
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
-    val cx = pad + av / 2; val cy = pad + av / 2
+    val cx = pad + av / 2; val cy = top0 + pad + av / 2
 
     // Life360-style: white teardrop with a soft shadow, photo inside
     val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; setShadowLayer(4.5f * d, 0f, 2f * d, 0x55000000) }
@@ -119,6 +124,8 @@ fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
         c.drawText(p.label, cx, cy - (t.descent() + t.ascent()) / 2, t)
     }
     if (photo != null && p.stale) c.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88FFFFFF.toInt() })
+
+    if (p.hat) santaHat(c, cx, cy, av)
 
     // corner badge (car, low battery...)
     if (p.badge.isNotBlank()) {
@@ -146,11 +153,32 @@ fun pinIcon(ctx: Context, p: Pin): BitmapDrawable {
     return BitmapDrawable(ctx.resources, bmp).also { it.setBounds(0, 0, w, h) }
 }
 
+private fun hatRoom(p: Pin, av: Float) = if (p.hat) av * 0.36f else 0f
+
+/** A red hat with a white brim and bobble, worn at a slight tilt on the top of the photo. */
+private fun santaHat(c: Canvas, cx: Float, cy: Float, av: Float) {
+    val red = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD32F2F.toInt() }
+    val fur = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; setShadowLayer(av * 0.03f, 0f, av * 0.015f, 0x66000000) }
+    c.save()
+    c.rotate(-16f, cx, cy)
+    c.drawPath(Path().apply {
+        moveTo(cx - av * 0.31f, cy - av * 0.38f)
+        quadTo(cx - av * 0.16f, cy - av * 0.80f, cx + av * 0.20f, cy - av * 0.74f)
+        quadTo(cx + av * 0.36f, cy - av * 0.70f, cx + av * 0.43f, cy - av * 0.50f)
+        quadTo(cx + av * 0.30f, cy - av * 0.60f, cx + av * 0.22f, cy - av * 0.56f)
+        lineTo(cx + av * 0.31f, cy - av * 0.38f)
+        close()
+    }, red)
+    c.drawRoundRect(RectF(cx - av * 0.37f, cy - av * 0.46f, cx + av * 0.37f, cy - av * 0.31f), av * 0.075f, av * 0.075f, fur)
+    c.drawCircle(cx + av * 0.43f, cy - av * 0.47f, av * 0.08f, fur)
+    c.restore()
+}
+
 /** Where the pin's tip is inside its bitmap (fractions), for anchoring. */
 internal fun anchorFor(ctx: Context, p: Pin, icon: BitmapDrawable): Pair<Float, Float> {
     val d = ctx.resources.displayMetrics.density
     val av = (if (p.big) 64 else 52) * d
-    return ((6 * d + av / 2) / icon.bitmap.width) to ((6 * d + av + 9 * d) / icon.bitmap.height)
+    return ((6 * d + av / 2) / icon.bitmap.width) to ((hatRoom(p, av) + 6 * d + av + 9 * d) / icon.bitmap.height)
 }
 
 internal class MapMemo { var fitted: Any? = Any(); var focused: Any? = null; var offset = -1 }
@@ -201,7 +229,7 @@ fun OsmMap(
         val pts = mutableListOf<GeoPoint>()
         // draw the big (selected) pin last so it sits on top
         for (p in pins.sortedBy { it.big }) {
-            val gp = GeoPoint(p.lat, p.lon); pts += gp
+            val gp = GeoPoint(p.lat, p.lon); if (!p.extra) pts += gp
             val icon = pinIcon(ctx, p)
             val (ax, ay) = anchorFor(ctx, p, icon)
             map.overlays.add(Marker(map).apply {

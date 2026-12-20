@@ -210,20 +210,24 @@ class LocationService : Service(), SensorEventListener {
     private fun saver(): Boolean { val (pct, charging) = Cloud.battery(this); return pct != null && pct <= 20 && !charging }
 
     /**
-     * Three speeds:
+     * Four speeds:
      *  driving  - GPS every 5 s (10 s when the battery is low) for a smooth glide on the family map
+     *  walking  - GPS every 10 s (30 s when the battery is low) to record the route
      *  normal   - wifi/cell-based, about every 2 minutes or 40 m
      *  resting  - stayed in one spot 5+ minutes: about every 5 minutes or 75 m (wakes as soon as you move)
      */
     @SuppressLint("MissingPermission")
     private fun request(fast: Boolean, rest: Boolean = false) {
         this.fast = fast
-        this.still = rest && !fast
+        this.still = rest && !fast && !walkOn
         try { fused.removeLocationUpdates(callback) } catch (_: Exception) { }
         val low = saver()
         val req = when {
             fast -> if (low) LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 10_000L).setMinUpdateIntervalMillis(6_000L).build()
                     else LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L).setMinUpdateIntervalMillis(3_000L).build()
+            // walking: GPS, but less often than driving
+            walkOn -> LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, if (low) 30_000L else 10_000L)
+                    .setMinUpdateIntervalMillis(5_000L).build()
             still -> LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, if (low) 600_000L else 300_000L)
                     .setMinUpdateIntervalMillis(120_000L).setMinUpdateDistanceMeters(75f).build()
             else -> LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, if (low) 180_000L else 120_000L)
@@ -249,13 +253,14 @@ class LocationService : Service(), SensorEventListener {
         val spd = speedOf(prev, l)
         lastFix = l
         trackTrip(prev, l, spd)
+        if (walkOn && l.hasAccuracy()) walk?.add(l.latitude, l.longitude, l.accuracy, l.time)
         // Fast, accurate updates while travelling; slow and battery-friendly otherwise
         val now = System.currentTimeMillis()
         val a = anchor
         if (a == null || l.distanceTo(a) > 75f) { anchor = l; anchorAt = now }
         val wantFast = tripOn || spd > 5f
         val stillFor = now - anchorAt
-        val wantRest = !wantFast && spd < 1f &&
+        val wantRest = !wantFast && !walkOn && spd < 1f &&
             (stillFor > 5 * 60_000L || (Moving.current(this) == Moving.STILL && stillFor > 2 * 60_000L))
         if (wantFast != fast || (!wantFast && wantRest != still)) request(wantFast, wantRest)
         checkPlaces(l)
@@ -353,7 +358,9 @@ class LocationService : Service(), SensorEventListener {
     private fun trackTrip(prev: Location?, l: Location, spd: Float) {
         val now = System.currentTimeMillis()
         if (!tripOn) {
-            if (spd > 6.7f) { fastFixes++ } else fastFixes = 0   // over 15 mph twice = driving
+            // a bike can do over 15 mph too
+            val cycling = walkOn && walk?.kind == Moving.CYCLE && Moving.current(this) == Moving.CYCLE && spd < 14f
+            if (spd > 6.7f && !cycling) { fastFixes++ } else fastFixes = 0   // over 15 mph twice = driving
             if (fastFixes >= 2) startTrip(prev ?: l)
             return
         }
@@ -380,6 +387,7 @@ class LocationService : Service(), SensorEventListener {
     }
 
     private fun startTrip(at: Location) {
+        if (walkOn) endWalk()   // walked to the car
         tripOn = true; tripStart = System.currentTimeMillis(); tripStartLoc = at
         tripDist = 0.0; tripMax = 0f; over70 = 0L; hardBrakes = 0; rapidAccel = 0; lastMoving = tripStart
         path.clear(); path += doubleArrayOf(at.latitude, at.longitude)
@@ -392,6 +400,7 @@ class LocationService : Service(), SensorEventListener {
     private val tripCheck = object : Runnable {
         override fun run() {
             if (tripOn && System.currentTimeMillis() - lastMoving > 3 * 60_000L) endTrip()
+            checkWalk()
             try { runChecks() } catch (_: Exception) { }
             if (store.shareToken.isNotBlank() && !store.shareActive) Cloud.stopShare(this@LocationService)
             main.postDelayed(this, 30_000L)
@@ -406,7 +415,7 @@ class LocationService : Service(), SensorEventListener {
         val dist = tripDist; val max = tripMax; val o70 = over70; val hb = hardBrakes; val ra = rapidAccel
         val t0 = tripStart; val t1 = lastMoving; val pts = ArrayList(path)
         request(fast = false)
-        end?.let { Cloud.upload(this, it, driving = false) }
+        if (store.sharing) end?.let { Cloud.upload(this, it, driving = false) }   // not after pausing: that would un-pause them
         if (dist < 1000 || start == null || end == null) return
         val ctx = applicationContext
         Thread {
@@ -415,6 +424,65 @@ class LocationService : Service(), SensorEventListener {
             val trip = Trip("", "", t0, t1, dist, max, hb, ra, o70, from, to, pts)
             Cloud.saveTrip(ctx, trip)
             Cloud.sendEvent(ctx, "drive", "${store.name} drove %.1f mi to %s".format(trip.miles, to) + (if (trip.maxMph > 0) " (top speed ${trip.maxMph} mph)" else ""), end)
+        }.start()
+    }
+
+    // ---------- Walks, runs and bike rides ----------
+
+    private var walkOn = false
+    private var walk: WalkMeter? = null
+    private var walkSeenFirst = 0L
+    private var walkSeenLast = 0L
+    private var driveReads = 0
+    /** After a false start (pottering about indoors), leave GPS off for a while unless they've moved on. */
+    private var walkRetryAt = 0L
+    private var walkQuitSpot: Location? = null
+
+    /** Every motion sensor reading (about twice a minute). On foot or a bike for half a minute starts recording. */
+    fun onMoving(a: String) = main.post {
+        val now = System.currentTimeMillis()
+        if (a == Moving.DRIVE) driveReads++ else driveReads = 0
+        if (a == Moving.WALK || a == Moving.RUN || a == Moving.CYCLE) {
+            if (walkOn) { walk?.saw(a); return@post }
+            if (tripOn || !running) return@post
+            if (walkSeenFirst == 0L || now - walkSeenLast > 3 * 60_000L) walkSeenFirst = now
+            walkSeenLast = now
+            if (now - walkSeenFirst < 25_000L) return@post
+            val spot = walkQuitSpot; val fix = lastFix
+            val movedOn = spot != null && fix != null && spot.distanceTo(fix) > 100f
+            if (now < walkRetryAt && !movedOn) return@post
+            walkOn = true
+            walk = WalkMeter(walkSeenFirst).also { it.saw(a) }
+            request(fast = fast)
+        } else {
+            walkSeenFirst = 0L
+            if (walkOn && driveReads >= 2) endWalk()
+        }
+    }
+
+    /** Every 30 s: finish after 5 minutes without getting anywhere, or give up if they never left the spot. */
+    private fun checkWalk() {
+        val w = walk ?: return
+        if (!walkOn) return
+        val now = System.currentTimeMillis()
+        if (now - w.startMs > 4 * 60_000L && w.farM < 60) {
+            walkRetryAt = now + 10 * 60_000L; walkQuitSpot = lastFix
+            endWalk()
+        } else if (now - w.lastMoveMs > 5 * 60_000L) endWalk()
+    }
+
+    private fun endWalk() {
+        val w = walk
+        walkOn = false; walk = null; walkSeenFirst = 0L
+        request(fast = tripOn)
+        if (w == null) return
+        w.finish()
+        if (!w.worthKeeping) return
+        val pts = w.route(); val a = pts.first(); val b = pts.last()
+        val kind = w.kind; val t0 = w.startMs; val t1 = w.lastMoveMs; val dist = w.distM
+        val ctx = applicationContext
+        Thread {
+            Cloud.saveWalk(ctx, Walk("", "", kind, t0, t1, dist, Geo.describe(ctx, a[0], a[1]), Geo.describe(ctx, b[0], b[1]), pts))
         }.start()
     }
 
@@ -668,12 +736,21 @@ class LocationService : Service(), SensorEventListener {
             else -> e.name
         }
         forwardToHa(title, e.text, e.type)
+        // Christmas wording on the phone only: Home Assistant and the TV (above) keep the plain text
+        val xmas = Festive.alerts(store)
+        val home = e.type == "arrive" && e.text.endsWith(" arrived at Home", ignoreCase = true)
+        val shownTitle = when {
+            xmas && home -> "🎄 ${e.name} is home"
+            xmas && e.type == "arrive" -> "🎄 ${e.name}"
+            xmas && e.type == "checkin" -> "⭐ $title"
+            else -> title
+        }
         val open = PendingIntent.getActivity(this, e.id.hashCode(),
             Intent(this, MainActivity::class.java).putExtra("focus", e.uid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val b = NotificationCompat.Builder(this, if (urgent) SOS else ALERTS)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(title)
+            .setContentTitle(shownTitle)
             .setContentText(e.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(e.text))
             .setAutoCancel(true)
@@ -694,6 +771,7 @@ class LocationService : Service(), SensorEventListener {
         Moving.stop(this)
         running = false
         if (tripOn) endTrip()
+        if (walkOn) endWalk()
         stopSensor()
         regs.forEach { it.remove() }; regs.clear()
         main.removeCallbacksAndMessages(null)

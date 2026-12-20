@@ -231,6 +231,11 @@ fun SettingsTab(st: HomeState, onLeft: () -> Unit) {
             Text("SOS, crash and check-in alerts always come through. Alerts arrive while your own sharing is on.", color = Dim, fontSize = 12.sp)
         }
 
+        if (com.daveg27.huddle.Festive.inSeason()) Section("Christmas") {
+            var xmas by remember { mutableStateOf(store.christmas) }
+            ToggleRow("Christmas look", "Santa hats, a little snow and the countdown, until Twelfth Night. Just on this phone.", xmas) { xmas = it; store.christmas = it }
+        }
+
         Section("Safety") {
             ToggleRow("Crash detection", "If a hard impact at 25 mph+ is followed by the car stopping within seconds, you get 60 seconds to say you're OK before the family is alerted. Dropped phones are ignored.", crash) {
                 crash = it; store.crashDetection = it

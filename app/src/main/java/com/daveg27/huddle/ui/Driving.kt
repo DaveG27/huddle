@@ -37,7 +37,8 @@ fun DrivingTab(st: HomeState) {
     var trips by remember { mutableStateOf<List<Trip>?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var open by remember { mutableStateOf<Trip?>(null) }
-    LaunchedEffect(uid) {
+    LaunchedEffect(uid, st.walks) {
+        if (st.walks) return@LaunchedEffect
         trips = null; err = null
         val u = uid ?: return@LaunchedEffect
         try { trips = Cloud.loadTrips(ctx, u) } catch (e: Exception) { err = e.message }
@@ -46,16 +47,21 @@ fun DrivingTab(st: HomeState) {
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(start = 18.dp, end = 12.dp, top = 12.dp)) {
-            Text("Driving", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text("Drives over half a mile, kept for 30 days", color = Dim, fontSize = 13.sp)
+            Text(if (st.walks) "Walks" else "Driving", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(if (st.walks) "Walks, runs and bike rides, kept for 30 days" else "Drives over half a mile, kept for 30 days", color = Dim, fontSize = 13.sp)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (m in st.members.sortedBy { it.uid != me }) {
                 FilterChip(selected = uid == m.uid, onClick = { uid = m.uid; st.driverUid = m.uid }, label = { Text(if (m.uid == me) "${m.name} (you)" else m.name) })
             }
         }
+        Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !st.walks, onClick = { st.walks = false }, label = { Text("🚗 Drives") })
+            FilterChip(selected = st.walks, onClick = { st.walks = true }, label = { Text("🚶 Walks") })
+        }
         val list = trips
-        when {
+        if (st.walks) WalksList(uid, isMe = uid == me)
+        else when {
             err != null -> Text("Couldn't load drives: $err", color = Accent, modifier = Modifier.padding(18.dp))
             list == null -> Box(Modifier.fillMaxWidth().padding(30.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
