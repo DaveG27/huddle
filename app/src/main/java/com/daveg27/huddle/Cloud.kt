@@ -244,7 +244,8 @@ object Cloud {
     suspend fun createFamily(ctx: Context, familyName: String, myName: String) {
         val uid = signIn()
         val fam = db.collection("families").document()
-        fam.set(mapOf("name" to familyName, "owner" to uid, "created" to FieldValue.serverTimestamp())).await()
+        // New members wait for the owner's OK by default, so a leaked or guessed code can't see the family
+        fam.set(mapOf("name" to familyName, "owner" to uid, "approval" to true, "created" to FieldValue.serverTimestamp())).await()
         fam.collection("members").document(uid).set(memberBase(ctx, myName)).await()
         var code = newCode()
         for (i in 0 until 5) {
