@@ -139,6 +139,7 @@ class LocationService : Service(), SensorEventListener {
             request(fast = false)
             main.removeCallbacks(heartbeat)
             main.post(heartbeat)
+            CheckIn.set(this)   // the heartbeat stops while the phone sleeps; this doesn't
             main.post(tripCheck)
             listenFamily()
             Moving.start(this)
@@ -149,7 +150,11 @@ class LocationService : Service(), SensorEventListener {
     private fun listenFamily() {
         Cloud.listenPlaces(this) { places = it }?.let { regs += it }
         Cloud.listenChecks(this) { checks = it }?.let { regs += it }
-        Cloud.listen(this, { members = it; onMembers() }, { })?.let { regs += it }
+        Cloud.listenLive(this) { list, live, changed ->
+            members = list
+            if (live) reportPresence()   // never tell Home Assistant old news
+            if (changed) onMembers()
+        }?.let { regs += it }
         Cloud.listenEvents(this, startedAt - 2 * 60_000L) { onFamilyEvent(it) }?.let { regs += it }
         Cloud.listenRequests(this) { reqs -> onRequests(reqs) }?.let { regs += it }
         Cloud.listenRemoved(this) {
@@ -692,7 +697,6 @@ class LocationService : Service(), SensorEventListener {
     }
 
     private fun onMembers() {
-        reportPresence()
         HuddleWidget.update(this)
         if (System.currentTimeMillis() - lastWidgetGeo < 3 * 60_000L) return
         lastWidgetGeo = System.currentTimeMillis()

@@ -422,10 +422,10 @@ object Cloud {
     }
 
     /** Sends my position (Firestore queues it if there's no signal and sends it later). */
-    fun upload(ctx: Context, loc: Location?, paused: Boolean = false, driving: Boolean? = false) {
+    fun upload(ctx: Context, loc: Location?, paused: Boolean = false, driving: Boolean? = false): com.google.android.gms.tasks.Task<Void>? {
         val s = Store(ctx)
-        val uid = myUid ?: return
-        if (!s.inFamily) return
+        val uid = myUid ?: return null
+        if (!s.inFamily) return null
         val (batt, charging) = battery(ctx)
         val data = HashMap<String, Any?>()
         data["name"] = s.name
@@ -449,7 +449,9 @@ object Cloud {
             data["acc"] = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null
             data["speed"] = if (loc.hasSpeed()) loc.speed.toDouble() else null
         }
-        fam(ctx).collection("members").document(uid).set(data, SetOptions.merge())
+        // lastUpload is only set once it has really got through (see CheckIn)
+        return fam(ctx).collection("members").document(uid).set(data, SetOptions.merge())
+            .addOnSuccessListener { s.lastUpload = System.currentTimeMillis() }
     }
 
     // ---------- Profile & family settings ----------
@@ -504,6 +506,23 @@ object Cloud {
             val list = snap?.documents?.map { Member.fromDoc(it) }.orEmpty()
             s.membersJson = Member.listToJson(list)
             onChange(list)
+        }
+    }
+
+    /**
+     * Like [listen], but also says whether the list is live. It isn't when it came from this phone's saved copy,
+     * or while our own update is still on its way: a phone that has just woken up may hold old news about everyone else.
+     * changed = false means only that status changed.
+     */
+    fun listenLive(ctx: Context, onChange: (list: List<Member>, live: Boolean, changed: Boolean) -> Unit): ListenerRegistration? {
+        val s = Store(ctx)
+        if (!s.inFamily) return null
+        return fam(ctx).collection("members").addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snap, err ->
+            if (err != null || snap == null) return@addSnapshotListener
+            val list = snap.documents.map { Member.fromDoc(it) }
+            val changed = snap.documentChanges.isNotEmpty()
+            if (changed) s.membersJson = Member.listToJson(list)
+            onChange(list, !snap.metadata.isFromCache && !snap.metadata.hasPendingWrites(), changed)
         }
     }
 

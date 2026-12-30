@@ -13,7 +13,8 @@ import kotlinx.coroutines.tasks.await
 import java.util.concurrent.TimeUnit
 
 /**
- * Every 15 minutes: if the phone has stopped the sharing service (some phones do), restart it;
+ * Every 15 minutes: if the service is running but nothing has got through lately, send a check-in;
+ * if the phone has stopped the sharing service (some phones do), restart it;
  * if it can't be restarted, at least send one position so the family isn't left with an old one.
  */
 class KeepAlive(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
@@ -32,7 +33,11 @@ class KeepAlive(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, p
         if (s.inFamily) runCatching { Weekly.maybeSend(applicationContext) }
         HuddleWidget.update(applicationContext)
         if (!s.inFamily || !s.sharing || !LocationService.hasLocation(applicationContext)) return Result.success()
-        if (LocationService.running) return Result.success()
+        CheckIn.ensure(applicationContext)
+        if (LocationService.running) {
+            runCatching { CheckIn.sendIfQuiet(applicationContext) }
+            return Result.success()
+        }
         LocationService.startIfNeeded(applicationContext)
         try {
             val l = LocationServices.getFusedLocationProviderClient(applicationContext)
