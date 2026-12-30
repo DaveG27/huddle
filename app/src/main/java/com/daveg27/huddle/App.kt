@@ -22,6 +22,9 @@ class App : Application() {
         nm.createNotificationChannel(NotificationChannel(LocationService.ALERTS, "Family alerts", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "Arrivals, departures, low battery, check-ins and drives"
         })
+        nm.createNotificationChannel(NotificationChannel(LocationService.MEET, "Meet-ups", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "When someone in the family asks to meet you, or answers you"
+        })
         nm.createNotificationChannel(NotificationChannel(LocationService.SOS, "SOS and crash alerts", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "Loud alerts when someone sends an SOS or may have crashed"
             enableVibration(true)

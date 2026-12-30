@@ -43,6 +43,7 @@ class LocationService : Service(), SensorEventListener {
         const val CHANNEL = "sharing"
         const val ALERTS = "alerts"
         const val SOS = "sos2"
+        const val MEET = "meet"
         private const val NOTE_ID = 7
         const val CRASH_NOTE = 9
         private const val ACTION_PAUSE = "pause"
@@ -50,6 +51,7 @@ class LocationService : Service(), SensorEventListener {
         const val ACTION_CRASH_HELP = "crash_help"
         const val ACTION_TEST_CRASH = "crash_test"
         const val ACTION_FALSE_ALARM = "crash_false"
+        private const val ACTION_MEET_NO = "meet_no"
         @Volatile var running = false
         /** The running service (same process), so the motion sensor can wake it from its resting mode. */
         @Volatile var live: LocationService? = null
@@ -116,6 +118,12 @@ class LocationService : Service(), SensorEventListener {
                 Cloud.upload(this, null, paused = true)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_MEET_NO -> {
+                val to = intent?.getStringExtra("to").orEmpty()
+                if (to.isNotBlank()) Cloud.sendEvent(this, "meetno", "${store.name} can't meet ${intent?.getStringExtra("name").orEmpty()} this time", extra = mapOf("to" to to))
+                getSystemService(NotificationManager::class.java).cancel(intent?.getIntExtra("note", 0) ?: 0)
+                if (!running) stopSelf(); return if (running) START_STICKY else START_NOT_STICKY
             }
             ACTION_CRASH_OK -> { cancelCrash(); if (!running) stopSelf(); return if (running) START_STICKY else START_NOT_STICKY }
             ACTION_CRASH_HELP -> { sendCrash(); if (!running) stopSelf(); return if (running) START_STICKY else START_NOT_STICKY }
@@ -716,6 +724,10 @@ class LocationService : Service(), SensorEventListener {
         if (!seenEvents.add(e.id)) return
         if (e.uid == Cloud.myUid) return
         if (e.timeMs < startedAt - 2 * 60_000L) return
+        if (e.type == "meet" || e.type == "meetok" || e.type == "meetno") {
+            if (e.to == Cloud.myUid) onMeet(e)   // between two people: nobody else, and not the TV
+            return
+        }
         val urgent = e.type == "sos" || e.type == "crash"
         val wanted = when (e.type) {
             "arrive", "leave" -> store.placeAlerts
@@ -768,6 +780,42 @@ class LocationService : Service(), SensorEventListener {
             b.addAction(0, "Navigate", nav)
         }
         try { getSystemService(NotificationManager::class.java).notify(e.id.hashCode(), b.build()) } catch (_: Exception) { }
+    }
+
+    /** Someone wants to meet me, or has answered my invitation. */
+    private fun onMeet(e: FamilyEvent) {
+        val id = ("meet" + e.uid).hashCode()
+        val nm = getSystemService(NotificationManager::class.java)
+        val open = PendingIntent.getActivity(this, id,
+            Intent(this, MainActivity::class.java).putExtra("focus", e.uid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val b = NotificationCompat.Builder(this, MEET).setSmallIcon(R.drawable.ic_notify)
+            .setAutoCancel(true).setContentIntent(open).setPriority(NotificationCompat.PRIORITY_HIGH)
+        if (e.type != "meet") {
+            store.meetReply = "${e.uid}|${if (e.type == "meetok") "yes" else "no"}|${System.currentTimeMillis()}"
+            b.setContentTitle(if (e.type == "meetok") "${e.name} is on the way to meet you" else "${e.name} can't make it")
+            if (e.place.isNotBlank()) b.setContentText(e.place)
+            try { nm.notify(id, b.build()) } catch (_: Exception) { }
+            return
+        }
+        val lat = e.lat ?: return; val lon = e.lon ?: return
+        if (System.currentTimeMillis() - e.timeMs > 60 * 60_000L) return   // an old one, from while this phone was off
+        val zipvia = Intent("com.daveg.apex.NAVIGATE").setPackage("com.daveg.apex")
+            .putExtra("lat", lat).putExtra("lon", lon).putExtra("name", e.place.ifBlank { "Meet ${e.name}" }).putExtra("meet_uid", e.uid)
+        val go = if (zipvia.resolveActivity(packageManager) != null) zipvia
+            else Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:$lat,$lon?q=$lat,$lon(${android.net.Uri.encode(e.place)})"))
+        val yes = PendingIntent.getActivity(this, id + 1, go.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val no = PendingIntent.getService(this, id + 2,
+            Intent(this, LocationService::class.java).setAction(ACTION_MEET_NO).putExtra("to", e.uid).putExtra("name", e.name).putExtra("note", id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val at = Regex("arriving about (\\d{1,2}:\\d{2})").find(e.text)?.groupValues?.get(1)
+        b.setContentTitle("${e.name} would like to meet you")
+            .setContentText(e.place + (if (at != null) ", about $at" else ""))
+            .setContentIntent(yes)
+            .addAction(0, "Take me there", yes)
+            .addAction(0, "Can't make it", no)
+        try { nm.notify(id, b.build()) } catch (_: Exception) { }
     }
 
     override fun onDestroy() {

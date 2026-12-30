@@ -20,7 +20,8 @@ class FamilyShare : ContentProvider() {
     companion object {
         private const val ZIPVIA_PACKAGE = "com.daveg.apex"
         private const val ZIPVIA_CERT = "69222A21D53D68BFA8DBC26879C470E947DFA9B503D0FA9761B094120473D730"
-        val COLUMNS = arrayOf("uid", "name", "lat", "lon", "accuracy_m", "speed_mps", "battery_pct", "charging", "updated_ms", "paused", "is_me", "colour", "emoji", "driving", "where")
+        val COLUMNS = arrayOf("uid", "name", "lat", "lon", "accuracy_m", "speed_mps", "battery_pct", "charging", "updated_ms", "paused", "is_me", "colour", "emoji", "driving", "where",
+            "trip_eta", "trip_lat", "trip_lon", "meet_reply", "meet_ms")
     }
 
     override fun onCreate() = true
@@ -51,31 +52,37 @@ class FamilyShare : ContentProvider() {
         val list = (if (uri.getQueryParameter("fresh") == "1") Cloud.fetchBlocking(ctx) else null) ?: Member.listFromJson(s.membersJson)
         val me = Cloud.myUid
         val describe = uri.getQueryParameter("describe") == "1"
+        val reply = s.meetReply.split("|")   // uid|yes or no|time
         for (m in list) {
             val lat = if (m.paused) null else m.lat
             val lon = if (m.paused) null else m.lon
             val where = if (describe && lat != null && lon != null && m.uid != me) Geo.describe(ctx, lat, lon) else null
             out.addRow(arrayOf<Any?>(m.uid, m.name, lat, lon, m.accuracyM, m.speedMps,
                 m.battery, if (m.charging) 1 else 0, m.updatedMs, if (m.paused) 1 else 0, if (m.uid == me) 1 else 0,
-                m.colour, m.emoji, if (m.driving) 1 else 0, where))
+                m.colour, m.emoji, if (m.driving) 1 else 0, where,
+                if (m.onTrip && !m.paused) m.tripEta else 0L, if (m.onTrip && !m.paused) m.tripLat else null, if (m.onTrip && !m.paused) m.tripLon else null,
+                if (reply.size == 3 && reply[0] == m.uid) reply[1] else "", if (reply.size == 3 && reply[0] == m.uid) reply[2].toLongOrNull() ?: 0L else 0L))
         }
         return out
     }
 
     /**
      * Zipvia tells Huddle about the current trip: method "trip" with extras
-     * to (String, null = trip over), eta (ms), remM (metres), event ("start" | "near" | "arrived" | "ended" | null).
+     * to (String, null = trip over), eta (ms), remM (metres), lat and lon (where it ends), event ("start" | "near" | "arrived" | "ended" | null).
+     * Method "meet": uid, place, and either lat, lon, eta (an invitation) or reply = "yes" (on my way to theirs).
      */
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (method != "trip") return null
+        if (method != "trip" && method != "meet") return null
         if (!allowed()) throw SecurityException("Only Zipvia can share trips through Huddle")
         val ctx = context ?: return null
         val s = Store(ctx)
         if (!s.inFamily || !s.sharing || extras == null) return Bundle().apply { putBoolean("ok", false) }
+        if (method == "meet") return Bundle().apply { putBoolean("ok", meet(ctx, s, extras)) }
         val to = extras.getString("to")
         val eta = extras.getLong("eta")
         val remM = extras.getDouble("remM")
-        Cloud.setTrip(ctx, to, eta, remM)
+        Cloud.setTrip(ctx, to, eta, remM,
+            if (extras.containsKey("lat")) extras.getDouble("lat") else null, if (extras.containsKey("lon")) extras.getDouble("lon") else null)
         val at = java.text.SimpleDateFormat("HH:mm", java.util.Locale.UK).format(java.util.Date(eta))
         val dest = to ?: extras.getString("dest") ?: "their destination"
         when (extras.getString("event")) {
@@ -85,6 +92,26 @@ class FamilyShare : ContentProvider() {
         }
         return Bundle().apply { putBoolean("ok", true) }
     }
+    /** A meet-up invitation, or the answer to one. The words name who it's for, as phones on an older Huddle show it to everyone. */
+    private fun meet(ctx: android.content.Context, s: Store, x: Bundle): Boolean {
+        val uid = x.getString("uid") ?: return false
+        val who = Member.listFromJson(s.membersJson).firstOrNull { it.uid == uid } ?: return false
+        if (Cloud.myUid == null || uid == Cloud.myUid) return false
+        val place = x.getString("place").orEmpty()
+        if (x.getString("reply") == "yes") {
+            Cloud.sendEvent(ctx, "meetok", "${s.name} is on the way to meet ${who.name}" + (if (place.isNotBlank()) " at $place" else ""), extra = mapOf("to" to uid, "place" to place))
+            return true
+        }
+        if (!x.containsKey("lat") || !x.containsKey("lon")) return false
+        val name = place.ifBlank { "${s.name}'s location" }
+        val eta = x.getLong("eta")
+        val at = if (eta > 0) ", arriving about " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.UK).format(java.util.Date(eta)) else ""
+        s.meetReply = ""
+        Cloud.sendEvent(ctx, "meet", "${s.name} would like to meet ${who.name} at $name$at",
+            extra = mapOf("to" to uid, "place" to name, "lat" to x.getDouble("lat"), "lon" to x.getDouble("lon")))
+        return true
+    }
+
     override fun getType(uri: Uri): String? = null
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0

@@ -42,7 +42,10 @@ data class Member(
     /** Profile photo, base64 JPEG ("" = none). */
     val photo: String = "",
     /** walk / run / cycle / drive / still from their phone's motion sensors ("" = not known). */
-    val activity: String = ""
+    val activity: String = "",
+    /** Where their Zipvia trip ends, so your Zipvia can tell when you're heading to the same place. */
+    val tripLat: Double? = null,
+    val tripLon: Double? = null
 ) {
     /** On a Zipvia trip right now (updated in the last 10 minutes). */
     val onTrip: Boolean get() = tripTo.isNotBlank() && tripEta > 0 && System.currentTimeMillis() - tripUpdated < 10 * 60_000L
@@ -51,6 +54,7 @@ data class Member(
         .put("acc", accuracyM ?: JSONObject.NULL).put("speed", speedMps ?: JSONObject.NULL).put("battery", battery ?: JSONObject.NULL)
         .put("charging", charging).put("updated", updatedMs).put("paused", paused).put("colour", colour).put("emoji", emoji).put("driving", driving)
         .put("tripTo", tripTo).put("tripEta", tripEta).put("tripUpd", tripUpdated).put("since", sinceMs).put("photo", photo).put("activity", activity)
+        .put("tripLat", tripLat ?: JSONObject.NULL).put("tripLon", tripLon ?: JSONObject.NULL)
 
     companion object {
         fun fromJson(o: JSONObject) = Member(
@@ -59,7 +63,8 @@ data class Member(
             if (o.isNull("acc")) null else o.optDouble("acc").toFloat(), if (o.isNull("speed")) null else o.optDouble("speed").toFloat(),
             if (o.isNull("battery")) null else o.optInt("battery"), o.optBoolean("charging"), o.optLong("updated"), o.optBoolean("paused"),
             o.optLong("colour"), o.optString("emoji"), o.optBoolean("driving"),
-            o.optString("tripTo"), o.optLong("tripEta"), o.optLong("tripUpd"), o.optLong("since"), o.optString("photo"), o.optString("activity")
+            o.optString("tripTo"), o.optLong("tripEta"), o.optLong("tripUpd"), o.optLong("since"), o.optString("photo"), o.optString("activity"),
+            if (o.isNull("tripLat")) null else o.optDouble("tripLat"), if (o.isNull("tripLon")) null else o.optDouble("tripLon")
         )
 
         fun fromDoc(d: DocumentSnapshot): Member {
@@ -71,7 +76,9 @@ data class Member(
                 (d.get("trip") as? Map<*, *>)?.get("to") as? String ?: "",
                 ((d.get("trip") as? Map<*, *>)?.get("eta") as? Number)?.toLong() ?: 0L,
                 ((d.get("trip") as? Map<*, *>)?.get("updated") as? Number)?.toLong() ?: 0L,
-                d.getLong("since") ?: 0L, d.getString("photo") ?: "", d.getString("activity") ?: "")
+                d.getLong("since") ?: 0L, d.getString("photo") ?: "", d.getString("activity") ?: "",
+                ((d.get("trip") as? Map<*, *>)?.get("lat") as? Number)?.toDouble(),
+                ((d.get("trip") as? Map<*, *>)?.get("lon") as? Number)?.toDouble())
         }
 
         fun listFromJson(s: String): List<Member> = try {
@@ -126,7 +133,9 @@ data class Trip(
 }
 
 /** Something that happened (arrived, left, SOS...). */
-data class FamilyEvent(val id: String, val type: String, val uid: String, val name: String, val text: String, val lat: Double?, val lon: Double?, val timeMs: Long)
+data class FamilyEvent(val id: String, val type: String, val uid: String, val name: String, val text: String, val lat: Double?, val lon: Double?, val timeMs: Long,
+    /** Meet-ups are for one person only: their uid ("" = for everyone), and the place's name. */
+    val to: String = "", val place: String = "")
 
 /**
  * Firebase: each phone signs in anonymously; a family is a document with members, places, events, trips and history.
@@ -575,7 +584,7 @@ object Cloud {
                 if (ch.type != DocumentChange.Type.ADDED) return@forEach
                 val d = ch.document
                 onNew(FamilyEvent(d.id, d.getString("type") ?: "", d.getString("uid") ?: "", d.getString("name") ?: "", d.getString("text") ?: "",
-                    d.getDouble("lat"), d.getDouble("lon"), d.getLong("clientTime") ?: 0L))
+                    d.getDouble("lat"), d.getDouble("lon"), d.getLong("clientTime") ?: 0L, d.getString("to") ?: "", d.getString("place") ?: ""))
             }
         }
     }
@@ -585,8 +594,8 @@ object Cloud {
         val snap = fam(ctx).collection("events").whereGreaterThan("clientTime", since).get().await()
         return snap.documents.map { d ->
             FamilyEvent(d.id, d.getString("type") ?: "", d.getString("uid") ?: "", d.getString("name") ?: "", d.getString("text") ?: "",
-                d.getDouble("lat"), d.getDouble("lon"), d.getLong("clientTime") ?: 0L)
-        }.sortedByDescending { it.timeMs }
+                d.getDouble("lat"), d.getDouble("lon"), d.getLong("clientTime") ?: 0L, d.getString("to") ?: "", d.getString("place") ?: "")
+        }.filter { it.to.isBlank() || it.to == myUid || it.uid == myUid }.sortedByDescending { it.timeMs }
     }
 
     // ---------- Drives ----------
@@ -656,9 +665,9 @@ object Cloud {
 
     // ---------- Trip from Zipvia ----------
 
-    fun setTrip(ctx: Context, to: String?, eta: Long, remainingM: Double) {
+    fun setTrip(ctx: Context, to: String?, eta: Long, remainingM: Double, lat: Double? = null, lon: Double? = null) {
         val s = Store(ctx); val uid = myUid ?: return; if (!s.inFamily) return
-        val v: Any = if (to == null) FieldValue.delete() else mapOf("to" to to, "eta" to eta, "remM" to remainingM, "updated" to System.currentTimeMillis())
+        val v: Any = if (to == null) FieldValue.delete() else mapOf("to" to to, "eta" to eta, "remM" to remainingM, "lat" to lat, "lon" to lon, "updated" to System.currentTimeMillis())
         fam(ctx).collection("members").document(uid).set(mapOf("trip" to v), SetOptions.merge())
     }
 

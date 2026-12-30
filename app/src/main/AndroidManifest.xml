@@ -18,6 +18,9 @@
     <queries>
         <package android:name="com.daveg.apex" />
         <intent>
+            <action android:name="com.daveg.apex.NAVIGATE" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="geo" />
         </intent>
