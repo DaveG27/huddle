@@ -49,8 +49,18 @@ class Store(ctx: Context) {
     var activityAt: Long get() = p.getLong("activityAt", 0L); set(v) = p.edit().putLong("activityAt", v).apply()
     /** The Christmas look (only shows 1 December to 5 January). */
     var christmas: Boolean get() = bool("xmas", true); set(v) = put("xmas", v)
-    /** The last answer to a meet-up invitation of mine: "uid|yes|time" (Zipvia says it out loud). */
-    var meetReply: String get() = str("meetReply"); set(v) = put("meetReply", v)
+    /** Answers to my meet-up invitations, one per person: "uid|yes|time;uid|no|time" (Zipvia says them out loud). */
+    private var meetReplies: String get() = str("meetReply"); set(v) = put("meetReply", v)
+    /** uid -> (yes or no, when) */
+    fun meetAnswers(): Map<String, Pair<String, Long>> = meetReplies.split(";").map { it.split("|") }.filter { it.size == 3 }
+        .associate { it[0] to (it[1] to (it[2].toLongOrNull() ?: 0L)) }
+    /** answer null = forget the last one (asking them again). */
+    @Synchronized fun setMeetAnswer(uid: String, answer: String?) {
+        val m = LinkedHashMap(meetAnswers())
+        m.remove(uid)
+        if (answer != null) m[uid] = answer to System.currentTimeMillis()
+        meetReplies = m.entries.joinToString(";") { (u, a) -> "$u|${a.first}|${a.second}" }
+    }
     /** When the family last definitely heard from this phone. */
     var lastUpload: Long get() = p.getLong("lastUp", 0L); set(v) = p.edit().putLong("lastUp", v).apply()
     var lastPrune: Long get() = p.getLong("prune", 0L); set(v) = p.edit().putLong("prune", v).apply()

@@ -52,7 +52,7 @@ class FamilyShare : ContentProvider() {
         val list = (if (uri.getQueryParameter("fresh") == "1") Cloud.fetchBlocking(ctx) else null) ?: Member.listFromJson(s.membersJson)
         val me = Cloud.myUid
         val describe = uri.getQueryParameter("describe") == "1"
-        val reply = s.meetReply.split("|")   // uid|yes or no|time
+        val answers = s.meetAnswers()
         for (m in list) {
             val lat = if (m.paused) null else m.lat
             val lon = if (m.paused) null else m.lon
@@ -61,7 +61,7 @@ class FamilyShare : ContentProvider() {
                 m.battery, if (m.charging) 1 else 0, m.updatedMs, if (m.paused) 1 else 0, if (m.uid == me) 1 else 0,
                 m.colour, m.emoji, if (m.driving) 1 else 0, where,
                 if (m.onTrip && !m.paused) m.tripEta else 0L, if (m.onTrip && !m.paused) m.tripLat else null, if (m.onTrip && !m.paused) m.tripLon else null,
-                if (reply.size == 3 && reply[0] == m.uid) reply[1] else "", if (reply.size == 3 && reply[0] == m.uid) reply[2].toLongOrNull() ?: 0L else 0L))
+                answers[m.uid]?.first ?: "", answers[m.uid]?.second ?: 0L))
         }
         return out
     }
@@ -106,7 +106,7 @@ class FamilyShare : ContentProvider() {
         val name = place.ifBlank { "${s.name}'s location" }
         val eta = x.getLong("eta")
         val at = if (eta > 0) ", arriving about " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.UK).format(java.util.Date(eta)) else ""
-        s.meetReply = ""
+        s.setMeetAnswer(uid, null)
         Cloud.sendEvent(ctx, "meet", "${s.name} would like to meet ${who.name} at $name$at",
             extra = mapOf("to" to uid, "place" to name, "lat" to x.getDouble("lat"), "lon" to x.getDouble("lon")))
         return true

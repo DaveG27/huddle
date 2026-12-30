@@ -792,7 +792,7 @@ class LocationService : Service(), SensorEventListener {
         val b = NotificationCompat.Builder(this, MEET).setSmallIcon(R.drawable.ic_notify)
             .setAutoCancel(true).setContentIntent(open).setPriority(NotificationCompat.PRIORITY_HIGH)
         if (e.type != "meet") {
-            store.meetReply = "${e.uid}|${if (e.type == "meetok") "yes" else "no"}|${System.currentTimeMillis()}"
+            store.setMeetAnswer(e.uid, if (e.type == "meetok") "yes" else "no")
             b.setContentTitle(if (e.type == "meetok") "${e.name} is on the way to meet you" else "${e.name} can't make it")
             if (e.place.isNotBlank()) b.setContentText(e.place)
             try { nm.notify(id, b.build()) } catch (_: Exception) { }
