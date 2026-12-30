@@ -69,13 +69,15 @@ class FamilyShare : ContentProvider() {
     /**
      * Zipvia tells Huddle about the current trip: method "trip" with extras
      * to (String, null = trip over), eta (ms), remM (metres), lat and lon (where it ends), event ("start" | "near" | "arrived" | "ended" | null).
-     * Method "meet": uid, place, and either lat, lon, eta (an invitation) or reply = "yes" (on my way to theirs).
+     * Method "meet": uid, place, and either lat, lon, eta (an invitation) or reply = "yes" (on my way to theirs) or "no".
+     * Method "invite": the latest invitation to me that's still unanswered (uid, name, place, lat, lon, at), for the car screen.
      */
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (method != "trip" && method != "meet") return null
+        if (method != "trip" && method != "meet" && method != "invite") return null
         if (!allowed()) throw SecurityException("Only Zipvia can share trips through Huddle")
         val ctx = context ?: return null
         val s = Store(ctx)
+        if (method == "invite") return invite(s)
         if (!s.inFamily || !s.sharing || extras == null) return Bundle().apply { putBoolean("ok", false) }
         if (method == "meet") return Bundle().apply { putBoolean("ok", meet(ctx, s, extras)) }
         val to = extras.getString("to")
@@ -92,13 +94,34 @@ class FamilyShare : ContentProvider() {
         }
         return Bundle().apply { putBoolean("ok", true) }
     }
+    private fun invite(s: Store): Bundle {
+        val out = Bundle()
+        if (!s.inFamily || s.meetInvite.isBlank()) return out
+        try {
+            val o = org.json.JSONObject(s.meetInvite)
+            if (System.currentTimeMillis() - o.getLong("at") !in 0..20 * 60_000L) return out
+            for (k in listOf("uid", "name", "place")) out.putString(k, o.getString(k))
+            out.putDouble("lat", o.getDouble("lat")); out.putDouble("lon", o.getDouble("lon")); out.putLong("at", o.getLong("at"))
+        } catch (_: Exception) { return Bundle() }
+        return out
+    }
+
     /** A meet-up invitation, or the answer to one. The words name who it's for, as phones on an older Huddle show it to everyone. */
     private fun meet(ctx: android.content.Context, s: Store, x: Bundle): Boolean {
         val uid = x.getString("uid") ?: return false
         val who = Member.listFromJson(s.membersJson).firstOrNull { it.uid == uid } ?: return false
         if (Cloud.myUid == null || uid == Cloud.myUid) return false
         val place = x.getString("place").orEmpty()
-        if (x.getString("reply") == "yes") {
+        val reply = x.getString("reply")
+        if (reply != null) {
+            s.clearInvite(uid)
+            ctx.getSystemService(android.app.NotificationManager::class.java).cancel(LocationService.meetNote(uid))
+        }
+        if (reply == "no") {
+            Cloud.sendEvent(ctx, "meetno", "${s.name} can't meet ${who.name} this time", extra = mapOf("to" to uid, "place" to place))
+            return true
+        }
+        if (reply == "yes") {
             Cloud.sendEvent(ctx, "meetok", "${s.name} is on the way to meet ${who.name}" + (if (place.isNotBlank()) " at $place" else ""), extra = mapOf("to" to uid, "place" to place))
             return true
         }

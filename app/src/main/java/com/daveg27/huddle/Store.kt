@@ -49,6 +49,11 @@ class Store(ctx: Context) {
     var activityAt: Long get() = p.getLong("activityAt", 0L); set(v) = p.edit().putLong("activityAt", v).apply()
     /** The Christmas look (only shows 1 December to 5 January). */
     var christmas: Boolean get() = bool("xmas", true); set(v) = put("xmas", v)
+    /** The latest meet-up invitation to me that I haven't answered (JSON), so Zipvia can show it on the car screen. */
+    var meetInvite: String get() = str("meetInvite"); set(v) = put("meetInvite", v)
+    /** Answered: forget it if it was from this person. */
+    fun clearInvite(from: String) { if (meetInvite.contains(from)) meetInvite = "" }
+
     /** Answers to my meet-up invitations, one per person: "uid|yes|time;uid|no|time" (Zipvia says them out loud). */
     private var meetReplies: String get() = str("meetReply"); set(v) = put("meetReply", v)
     /** uid -> (yes or no, when) */

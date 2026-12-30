@@ -44,6 +44,8 @@ class LocationService : Service(), SensorEventListener {
         const val ALERTS = "alerts"
         const val SOS = "sos2"
         const val MEET = "meet"
+        /** The notification about a meet-up with this person. */
+        fun meetNote(uid: String) = ("meet" + uid).hashCode()
         private const val NOTE_ID = 7
         const val CRASH_NOTE = 9
         private const val ACTION_PAUSE = "pause"
@@ -122,6 +124,7 @@ class LocationService : Service(), SensorEventListener {
             ACTION_MEET_NO -> {
                 val to = intent?.getStringExtra("to").orEmpty()
                 if (to.isNotBlank()) Cloud.sendEvent(this, "meetno", "${store.name} can't meet ${intent?.getStringExtra("name").orEmpty()} this time", extra = mapOf("to" to to))
+                if (to.isNotBlank()) store.clearInvite(to)
                 getSystemService(NotificationManager::class.java).cancel(intent?.getIntExtra("note", 0) ?: 0)
                 if (!running) stopSelf(); return if (running) START_STICKY else START_NOT_STICKY
             }
@@ -784,7 +787,7 @@ class LocationService : Service(), SensorEventListener {
 
     /** Someone wants to meet me, or has answered my invitation. */
     private fun onMeet(e: FamilyEvent) {
-        val id = ("meet" + e.uid).hashCode()
+        val id = meetNote(e.uid)
         val nm = getSystemService(NotificationManager::class.java)
         val open = PendingIntent.getActivity(this, id,
             Intent(this, MainActivity::class.java).putExtra("focus", e.uid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -800,6 +803,8 @@ class LocationService : Service(), SensorEventListener {
         }
         val lat = e.lat ?: return; val lon = e.lon ?: return
         if (System.currentTimeMillis() - e.timeMs > 60 * 60_000L) return   // an old one, from while this phone was off
+        store.meetInvite = org.json.JSONObject().put("uid", e.uid).put("name", e.name).put("place", e.place)
+            .put("lat", lat).put("lon", lon).put("at", System.currentTimeMillis()).toString()
         val zipvia = Intent("com.daveg.apex.NAVIGATE").setPackage("com.daveg.apex")
             .putExtra("lat", lat).putExtra("lon", lon).putExtra("name", e.place.ifBlank { "Meet ${e.name}" }).putExtra("meet_uid", e.uid)
         val go = if (zipvia.resolveActivity(packageManager) != null) zipvia
