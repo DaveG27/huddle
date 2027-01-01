@@ -654,6 +654,9 @@ class LocationService : Service(), SensorEventListener {
 
     private var lastPresence = ""
     private var lastPresenceAt = 0L
+    private val homeTrend = HomeTrend()
+    /** Spotted heading home without Zipvia: keep saying so until then, so a red light doesn't cancel it. */
+    private val headingUntil = HashMap<String, Long>()
 
     /**
      * Tells Home Assistant who's home (from everyone's shared location vs the "Home" place), for
@@ -674,16 +677,28 @@ class LocationService : Service(), SensorEventListener {
             val r = FloatArray(1)
             android.location.Location.distanceBetween(lat, lon, home.lat, home.lon, r)
             val d = r[0]
-            if (d <= home.radiusM + 30) { atHome += m.name; continue }
+            homeTrend.note(m.uid, m.updatedMs, d.toDouble())
+            if (d <= home.radiusM + 30) { atHome += m.name; homeTrend.forget(m.uid); headingUntil.remove(m.uid); continue }
             away += m.name
             // on a Zipvia trip to Home: lets Home Assistant warm the house well before they arrive
             if (m.onTrip && m.tripTo.contains("home", ignoreCase = true) && m.tripEta > now) {
                 heading += m.name
                 val mins = ((m.tripEta - now) / 60_000L).toInt()
                 if (soonestMin < 0 || mins < soonestMin) soonestMin = mins
+            } else {
+                // no Zipvia trip: driving and steadily getting closer to home, with about 20 minutes to go
+                val leaving = homeTrend.movingAway(m.uid)
+                val mins = if (m.driving || (m.speedMps ?: 0f) > 6f) homeTrend.minutesAway(m.uid, now) else -1
+                if (mins in 0..22) headingUntil[m.uid] = now + 5 * 60_000L
+                if (now < (headingUntil[m.uid] ?: 0L) && !(leaving && mins < 0)) {
+                    heading += m.name
+                    val left = if (mins >= 0) mins else 20
+                    if (soonestMin < 0 || left < soonestMin) soonestMin = left
+                } else headingUntil.remove(m.uid)
             }
             val zipviaHome = m.onTrip && m.tripTo.contains("home", ignoreCase = true) && m.tripEta - now in 0..180_000L
-            val closeAndMoving = d < 1500 && (m.speedMps ?: 0f) > 3f && now - m.updatedMs < 3 * 60_000L
+            // close and moving, but not if they've just set off and are driving away
+            val closeAndMoving = d < 1500 && (m.speedMps ?: 0f) > 3f && now - m.updatedMs < 3 * 60_000L && !homeTrend.movingAway(m.uid)
             if (zipviaHome || closeAndMoving) arriving += m.name
         }
         val sig = "${atHome.sorted()}|${away.sorted()}|${unknown.sorted()}|${arriving.sorted()}|${heading.sorted()}"
